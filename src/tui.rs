@@ -10,7 +10,7 @@ use crate::{
     transport::{PlaybackState, Transport, TransportCommand},
 };
 use anyhow::Result;
-use crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::{
     layout::{Constraint, Direction, Layout},
     style::{Color, Style},
@@ -29,6 +29,9 @@ struct ReaderState {
     rehearsal_visibility: RehearsalVisibility,
     cue_readout_mode: CueReadoutMode,
     status: String,
+    editing: bool,
+    editing_block_id: Option<String>,
+    edit_buffer: String,
 }
 
 impl ReaderState {
@@ -53,6 +56,9 @@ impl ReaderState {
             rehearsal_visibility: preferences.rehearsal_visibility,
             cue_readout_mode: preferences.cue_readout_mode,
             status,
+            editing: false,
+            editing_block_id: None,
+            edit_buffer: String::new(),
         }
     }
 
@@ -195,19 +201,21 @@ pub fn run(
     preflight_summary: &str,
     score: Option<&ScoreDocument>,
     timeline: Option<&ScoreTimeline>,
-    script_document: Option<&ScriptDocument>,
+    mut script_document: Option<ScriptDocument>,
     initial_preferences: Option<&ReaderPreferences>,
 ) -> Result<()> {
-    let mut reader = ReaderState::new(script_document, initial_preferences);
-
+    let mut reader = ReaderState::new(script_document.as_ref(), initial_preferences);
     let mut transport = timeline.map(Transport::new).transpose()?;
 
     #[cfg(feature = "audio")]
     let mut audio_bridge = timeline.map(|timeline| {
         AudioBridge::prepare_with_backing(
             timeline,
-            script_document.and_then(script::configured_backing_audio_path),
             script_document
+                .as_ref()
+                .and_then(script::configured_backing_audio_path),
+            script_document
+                .as_ref()
                 .and_then(|script_document| script_document.runtime_soundfont_path.as_deref()),
         )
     });
@@ -229,8 +237,8 @@ pub fn run(
                     reader.status = format!("Transport error: {error}");
                 }
 
-                if let Some(script_document) = script_document {
-                    reader.select_active_block(script_document, transport);
+                if let Some(script_view) = script_document.as_ref() {
+                    reader.select_active_block(script_view, transport);
                 }
             }
 
@@ -254,7 +262,7 @@ pub fn run(
                     preflight_summary,
                     score,
                     timeline,
-                    script_document,
+                    script_document.as_ref(),
                     transport.as_ref(),
                     audio_status,
                     &reader,
@@ -273,25 +281,39 @@ pub fn run(
                 continue;
             }
 
+            if reader.editing {
+                handle_edit_key(
+                    key.code,
+                    key.modifiers,
+                    script_document.as_mut(),
+                    &mut reader,
+                );
+                continue;
+            }
+
             let active_block_id = script_document
-                .and_then(|script_document| {
+                .as_ref()
+                .and_then(|script_view| {
                     transport
                         .as_ref()
-                        .and_then(|transport| transport.active_script_block(script_document))
+                        .and_then(|transport| transport.active_script_block(script_view))
                 })
-                .map(|block| block.id.as_str());
+                .map(|block| block.id.clone());
 
             match key.code {
                 KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
+                KeyCode::Char('e') => {
+                    begin_edit(script_document.as_ref(), reader.selected_index, &mut reader)
+                }
                 KeyCode::Up | KeyCode::Char('k') => {
-                    if let Some(script_document) = script_document {
-                        reader.move_selection(script_document, active_block_id, -1);
+                    if let Some(script_view) = script_document.as_ref() {
+                        reader.move_selection(script_view, active_block_id.as_deref(), -1);
                         reader.status = "Selected previous visible script block.".to_owned();
                     }
                 }
                 KeyCode::Down | KeyCode::Char('j') => {
-                    if let Some(script_document) = script_document {
-                        reader.move_selection(script_document, active_block_id, 1);
+                    if let Some(script_view) = script_document.as_ref() {
+                        reader.move_selection(script_view, active_block_id.as_deref(), 1);
                         reader.status = "Selected next visible script block.".to_owned();
                     }
                 }
@@ -303,24 +325,24 @@ pub fn run(
                     );
                 }
                 KeyCode::Char('c') => {
-                    if let Some(script_document) = script_document {
-                        reader.cycle_character(script_document, active_block_id);
+                    if let Some(script_view) = script_document.as_ref() {
+                        reader.cycle_character(script_view, active_block_id.as_deref());
                     }
                 }
                 KeyCode::Char('h') => {
-                    if let Some(script_document) = script_document {
-                        reader.cycle_rehearsal_visibility(script_document, active_block_id);
+                    if let Some(script_view) = script_document.as_ref() {
+                        reader.cycle_rehearsal_visibility(script_view, active_block_id.as_deref());
                     }
                 }
                 KeyCode::Char('r') => {
                     reader.cue_readout_mode = reader.cue_readout_mode.next();
-                    reader.status = reader.cue_readout_mode.status_text().to_owned();
+                    reader.status = reader.cue_readout_mode.status_text();
                 }
                 KeyCode::Char(' ') => toggle_play_pause(transport.as_mut(), &mut reader.status),
                 KeyCode::Char('s') => stop_transport(transport.as_mut(), &mut reader.status),
                 KeyCode::Enter => {
                     jump_to_selected(
-                        script_document,
+                        script_document.as_ref(),
                         transport.as_mut(),
                         reader.selected_index,
                         &mut reader.status,
@@ -328,21 +350,21 @@ pub fn run(
 
                     #[cfg(feature = "audio")]
                     trigger_selected_cue_audio(
-                        script_document,
+                        script_document.as_ref(),
                         audio_bridge.as_mut(),
                         reader.selected_index,
                         &mut reader.status,
                     );
 
                     trigger_selected_system_tts(
-                        script_document,
+                        script_document.as_ref(),
                         reader.cue_readout_mode,
                         reader.selected_index,
                         &mut reader.status,
                     );
                 }
                 KeyCode::Char('l') => toggle_selected_vamp_loop(
-                    script_document,
+                    script_document.as_ref(),
                     transport.as_mut(),
                     reader.selected_index,
                     &mut reader.status,
@@ -360,6 +382,103 @@ pub fn run(
     })?;
 
     Ok(())
+}
+
+fn begin_edit(
+    script_document: Option<&ScriptDocument>,
+    selected_index: usize,
+    reader: &mut ReaderState,
+) {
+    let Some(script_document) = script_document else {
+        reader.status = "No rehearsal script is loaded.".to_owned();
+        return;
+    };
+
+    let Some(block) = script_document.blocks.get(selected_index) else {
+        reader.status = "No script block is selected.".to_owned();
+        return;
+    };
+
+    reader.editing = true;
+    reader.editing_block_id = Some(block.id.clone());
+    reader.edit_buffer = block.text.clone();
+    reader.status = format!(
+        "Editing {}. Ctrl-S saves. Esc cancels. Transport controls are reserved while typing.",
+        block.id
+    );
+}
+
+fn handle_edit_key(
+    key_code: KeyCode,
+    modifiers: KeyModifiers,
+    script_document: Option<&mut ScriptDocument>,
+    reader: &mut ReaderState,
+) {
+    if key_code == KeyCode::Esc {
+        reader.editing = false;
+        reader.editing_block_id = None;
+        reader.edit_buffer.clear();
+        reader.status = "Cancelled text edit without changing the script.".to_owned();
+        return;
+    }
+
+    if key_code == KeyCode::Char('s') && modifiers.contains(KeyModifiers::CONTROL) {
+        save_current_edit(script_document, reader);
+        return;
+    }
+
+    match key_code {
+        KeyCode::Backspace => {
+            reader.edit_buffer.pop();
+        }
+        KeyCode::Enter => {
+            reader.edit_buffer.push('\n');
+        }
+        KeyCode::Char(character) => {
+            reader.edit_buffer.push(character);
+        }
+        _ => {}
+    }
+}
+
+fn save_current_edit(script_document: Option<&mut ScriptDocument>, reader: &mut ReaderState) {
+    let Some(script_document) = script_document else {
+        reader.status = "No rehearsal script is loaded.".to_owned();
+        return;
+    };
+
+    let Some(block_id) = reader.editing_block_id.clone() else {
+        reader.status = "No script block is being edited.".to_owned();
+        return;
+    };
+
+    if let Err(error) =
+        script::update_block_text(script_document, &block_id, reader.edit_buffer.clone())
+    {
+        reader.status = format!("Unable to apply text edit: {error}");
+        return;
+    }
+
+    let Some(destination) = script_document.source_path.clone() else {
+        reader.status =
+            "Edited block is valid, but no source path is available for saving.".to_owned();
+        return;
+    };
+
+    match script::save_file(script_document, &destination) {
+        Ok(()) => {
+            reader.editing = false;
+            reader.editing_block_id = None;
+            reader.edit_buffer.clear();
+            reader.status = format!(
+                "Saved updated block {block_id} to {}.",
+                destination.display()
+            );
+        }
+        Err(error) => {
+            reader.status = format!("Unable to save edited script: {error}");
+        }
+    }
 }
 
 fn toggle_play_pause(transport: Option<&mut Transport>, status: &mut String) {
@@ -691,13 +810,27 @@ fn render(
 
     frame.render_widget(reader_panel, areas[1]);
 
+    let controls_text = if reader.editing {
+        format!(
+            "EDIT MODE — block: {}\n\
+             Ctrl-S save | Esc cancel | Enter newline | Backspace delete\n\
+             Buffer:\n{}",
+            reader.editing_block_id.as_deref().unwrap_or("unknown"),
+            reader.edit_buffer
+        )
+    } else {
+        "Controls: Up/Down or j/k select | e edit | Enter jump | Space play/pause | s stop | l loop vamp\n\
+         f Follow Playback | c character | h rehearsal mode | r cue readout | q/Esc exit"
+            .to_owned()
+    };
+
     let footer_text = format!(
         "Status: {}\n\
-         Controls: Up/Down or j/k select | Enter jump | Space play/pause | s stop | l loop vamp\n\
-         f Follow Playback | c character | h rehearsal mode | r cue readout | q/Esc exit\n\
+         {}\n\
          Cue Readout: {}\n\
          Preflight: {}",
         reader.status,
+        controls_text,
         reader.cue_readout_mode.status_text(),
         preflight_summary
     );

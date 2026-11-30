@@ -234,7 +234,7 @@ fn main() -> Result<()> {
             imported_score
                 .as_ref()
                 .and_then(|(_, timeline)| timeline.as_ref()),
-            imported_script.as_ref(),
+            imported_script,
             reader_preferences.as_ref(),
         ),
         LaunchMode::Gui => run_gui(
@@ -469,7 +469,7 @@ fn run_default(
             imported_score
                 .as_ref()
                 .and_then(|(_, timeline)| timeline.as_ref()),
-            script_document.as_ref(),
+            script_document,
             reader_preferences.as_ref(),
         )
     }
