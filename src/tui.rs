@@ -1,3 +1,6 @@
+#[cfg(feature = "audio")]
+use crate::audio_bridge::AudioBridge;
+
 use crate::{
     cue_readout::CueReadoutMode,
     musicxml::ScoreDocument,
@@ -190,6 +193,10 @@ pub fn run(
 ) -> Result<()> {
     let mut reader = ReaderState::new(script_document);
     let mut transport = timeline.map(Transport::new).transpose()?;
+
+    #[cfg(feature = "audio")]
+    let mut audio_bridge = timeline.map(AudioBridge::prepare);
+
     let mut previous_frame_time = Instant::now();
 
     ratatui::run(|terminal| -> std::io::Result<()> {
@@ -212,6 +219,20 @@ pub fn run(
                 }
             }
 
+            #[cfg(feature = "audio")]
+            if let (Some(audio_bridge), Some(transport)) =
+                (audio_bridge.as_mut(), transport.as_ref())
+            {
+                audio_bridge.synchronize(transport.snapshot());
+            }
+
+            #[cfg(feature = "audio")]
+            let audio_status = audio_bridge.as_ref().map(AudioBridge::status);
+
+            #[cfg(not(feature = "audio"))]
+            let audio_status: Option<&str> =
+                Some("Audio feature not compiled; silent transport mode is active.");
+
             terminal.draw(|frame| {
                 render(
                     frame,
@@ -220,6 +241,7 @@ pub fn run(
                     timeline,
                     script_document,
                     transport.as_ref(),
+                    audio_status,
                     &reader,
                 )
             })?;
@@ -294,6 +316,13 @@ pub fn run(
                     &mut reader.status,
                 ),
                 _ => {}
+            }
+
+            #[cfg(feature = "audio")]
+            if let (Some(audio_bridge), Some(transport)) =
+                (audio_bridge.as_mut(), transport.as_ref())
+            {
+                audio_bridge.synchronize(transport.snapshot());
             }
         }
     })?;
@@ -435,6 +464,8 @@ fn apply_jump_link(transport: &mut Transport, link: &PlaybackLink, block_id: &st
     }
 }
 
+// Explicit references avoid allocating a transient render view-model.
+#[allow(clippy::too_many_arguments)]
 fn render(
     frame: &mut Frame,
     preflight_summary: &str,
@@ -442,6 +473,7 @@ fn render(
     timeline: Option<&ScoreTimeline>,
     script_document: Option<&ScriptDocument>,
     transport: Option<&Transport>,
+    audio_status: Option<&str>,
     reader: &ReaderState,
 ) {
     let areas = Layout::default()
@@ -491,10 +523,12 @@ fn render(
         "{transport_text}\n\
          Score: {score_title}\n\
          {timeline_text}\n\
-         Follow: {} | Character: {character_text} | Rehearsal: {} | Cue Readout: {}",
+         Follow: {} | Character: {character_text} | Rehearsal: {} | Cue Readout: {}
+         Audio: {}",
         if reader.follow_playback { "ON" } else { "OFF" },
         reader.rehearsal_visibility.label(),
-        reader.cue_readout_mode.label()
+        reader.cue_readout_mode.label(),
+        audio_status.unwrap_or("Audio state unavailable.")
     );
 
     let header = Paragraph::new(header_text)

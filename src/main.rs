@@ -10,6 +10,9 @@ mod tui;
 mod audio;
 
 #[cfg(feature = "audio")]
+mod audio_bridge;
+
+#[cfg(feature = "audio")]
 mod audio_playback;
 
 #[cfg(feature = "audio")]

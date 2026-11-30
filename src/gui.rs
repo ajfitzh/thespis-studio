@@ -1,3 +1,6 @@
+#[cfg(feature = "audio")]
+use crate::audio_bridge::AudioBridge;
+
 use crate::{
     cue_readout::CueReadoutMode,
     musicxml::{self, ScoreDocument},
@@ -42,6 +45,10 @@ struct StudioApp {
     timeline: Option<ScoreTimeline>,
     script_document: Option<ScriptDocument>,
     transport: Option<Transport>,
+
+    #[cfg(feature = "audio")]
+    audio_bridge: Option<AudioBridge>,
+
     selected_block_id: Option<String>,
     follow_playback: bool,
     selected_character: Option<String>,
@@ -69,6 +76,9 @@ impl StudioApp {
             .as_ref()
             .and_then(|timeline| Transport::new(timeline).ok());
 
+        #[cfg(feature = "audio")]
+        let audio_bridge = timeline.as_ref().map(AudioBridge::prepare);
+
         let selected_block_id = script_document
             .as_ref()
             .and_then(|script_document| script_document.blocks.first())
@@ -82,6 +92,10 @@ impl StudioApp {
             timeline,
             script_document,
             transport,
+
+            #[cfg(feature = "audio")]
+            audio_bridge,
+
             selected_block_id,
             follow_playback: true,
             selected_character: None,
@@ -106,7 +120,13 @@ impl StudioApp {
                         .timeline
                         .as_ref()
                         .and_then(|timeline| Transport::new(timeline).ok());
-                    self.transport_status = "Loaded score and reset silent transport.".to_owned();
+
+                    #[cfg(feature = "audio")]
+                    {
+                        self.audio_bridge = self.timeline.as_ref().map(AudioBridge::prepare);
+                    }
+
+                    self.transport_status = "Loaded score and reset transport.".to_owned();
                     self.score_import_error = None;
                 }
                 Err(error) => {
@@ -122,6 +142,12 @@ impl StudioApp {
                 self.score = None;
                 self.timeline = None;
                 self.transport = None;
+
+                #[cfg(feature = "audio")]
+                {
+                    self.audio_bridge = None;
+                }
+
                 self.score_import_error = Some(error.to_string());
             }
         }
@@ -170,6 +196,9 @@ impl StudioApp {
             return;
         }
 
+        #[cfg(feature = "audio")]
+        self.synchronize_audio_bridge();
+
         context.request_repaint_after(std::time::Duration::from_millis(16));
     }
 
@@ -202,6 +231,18 @@ impl StudioApp {
             Err(error) => {
                 self.transport_status = format!("Transport error: {error}");
             }
+        }
+
+        #[cfg(feature = "audio")]
+        self.synchronize_audio_bridge();
+    }
+
+    #[cfg(feature = "audio")]
+    fn synchronize_audio_bridge(&mut self) {
+        if let (Some(audio_bridge), Some(transport)) =
+            (self.audio_bridge.as_mut(), self.transport.as_ref())
+        {
+            audio_bridge.synchronize(transport.snapshot());
         }
     }
 
@@ -302,6 +343,12 @@ impl eframe::App for StudioApp {
                     self.timeline = None;
                     self.script_document = None;
                     self.transport = None;
+
+                    #[cfg(feature = "audio")]
+                    {
+                        self.audio_bridge = None;
+                    }
+
                     self.selected_block_id = None;
                     self.selected_character = None;
                     self.score_import_error = None;
@@ -416,6 +463,15 @@ impl eframe::App for StudioApp {
             });
 
             ui.label(&self.transport_status);
+
+            #[cfg(feature = "audio")]
+            if let Some(audio_bridge) = &self.audio_bridge {
+                ui.colored_label(egui::Color32::LIGHT_GREEN, audio_bridge.status());
+            }
+
+            #[cfg(not(feature = "audio"))]
+            ui.weak("Audio feature not compiled; silent transport mode is active.");
+
             ui.weak(self.cue_readout_mode.status_text());
 
             if let Some(error) = &self.score_import_error {
