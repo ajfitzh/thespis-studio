@@ -69,6 +69,9 @@ struct StudioApp {
     previous_update: Instant,
     score_import_error: Option<String>,
     script_import_error: Option<String>,
+    editing_block_id: Option<String>,
+    editing_text: String,
+    script_dirty: bool,
 }
 
 impl StudioApp {
@@ -129,6 +132,9 @@ impl StudioApp {
             previous_update: Instant::now(),
             score_import_error: None,
             script_import_error: None,
+            editing_block_id: None,
+            editing_text: String::new(),
+            script_dirty: false,
         }
     }
 
@@ -201,6 +207,9 @@ impl StudioApp {
                 self.selected_block_id =
                     script_document.blocks.first().map(|block| block.id.clone());
                 self.script_document = Some(script_document);
+                self.editing_block_id = None;
+                self.editing_text.clear();
+                self.script_dirty = false;
 
                 #[cfg(feature = "audio")]
                 {
@@ -225,6 +234,9 @@ impl StudioApp {
                 self.script_document = None;
                 self.selected_block_id = None;
                 self.selected_character = None;
+                self.editing_block_id = None;
+                self.editing_text.clear();
+                self.script_dirty = false;
                 self.script_import_error = Some(error.to_string());
             }
         }
@@ -428,6 +440,9 @@ impl eframe::App for StudioApp {
                     self.timeline = None;
                     self.script_document = None;
                     self.transport = None;
+                    self.editing_block_id = None;
+                    self.editing_text.clear();
+                    self.script_dirty = false;
 
                     #[cfg(feature = "audio")]
                     {
@@ -610,6 +625,7 @@ impl eframe::App for StudioApp {
                             let should_follow_here = self.follow_playback && is_active;
                             let mut jump_requested = false;
                             let mut loop_requested = false;
+                            let mut edit_requested = false;
 
                             let group_response = ui.group(|ui| {
                                 ui.horizontal_wrapped(|ui| {
@@ -657,6 +673,10 @@ impl eframe::App for StudioApp {
                                     ui.monospace(timing);
                                 }
 
+                                if ui.button("Edit").clicked() {
+                                    edit_requested = true;
+                                }
+
                                 if block.kind.is_inline_music_or_cue() {
                                     ui.horizontal(|ui| {
                                         if ui.button("Play / Jump").clicked() {
@@ -690,11 +710,128 @@ impl eframe::App for StudioApp {
                                 self.toggle_vamp_loop(&block.id, &block.playback_link);
                             }
 
+                            if edit_requested {
+                                self.editing_block_id = Some(block.id.clone());
+                                self.editing_text = block.text.clone();
+                                self.transport_status =
+                                    format!("Editing script block {}.", block.id);
+                            }
+
                             ui.add_space(4.0);
                         }
                     });
             } else {
                 ui.weak("Load a rehearsal script to activate rehearsal controls.");
+            }
+
+            if let Some(block_id) = self.editing_block_id.clone() {
+                ui.separator();
+                ui.heading(format!("Edit Script Block: {block_id}"));
+
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.editing_text)
+                        .desired_rows(5)
+                        .desired_width(f32::INFINITY),
+                );
+
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Apply Block Edit").clicked() {
+                        match self.script_document.as_mut() {
+                            Some(script_document) => {
+                                match script::update_block_text(
+                                    script_document,
+                                    &block_id,
+                                    self.editing_text.clone(),
+                                ) {
+                                    Ok(()) => {
+                                        self.script_dirty = true;
+                                        self.transport_status =
+                                            format!("Applied validated edit to {block_id}. Script is unsaved.");
+                                    }
+                                    Err(error) => {
+                                        self.transport_status =
+                                            format!("Unable to apply block edit: {error}");
+                                    }
+                                }
+                            }
+                            None => {
+                                self.transport_status =
+                                    "No loaded rehearsal script is available to edit.".to_owned();
+                            }
+                        }
+                    }
+
+                    if ui.button("Cancel Edit").clicked() {
+                        self.editing_block_id = None;
+                        self.editing_text.clear();
+                        self.transport_status = "Cancelled current block edit.".to_owned();
+                    }
+
+                    if self.script_dirty && ui.button("Save Script").clicked() {
+                        match self.script_document.as_ref() {
+                            Some(script_document) => match &script_document.source_path {
+                                Some(destination) => match script::save_file(script_document, destination) {
+                                    Ok(()) => {
+                                        self.script_dirty = false;
+                                        self.transport_status =
+                                            format!("Saved rehearsal script to {}.", destination.display());
+                                    }
+                                    Err(error) => {
+                                        self.transport_status =
+                                            format!("Unable to save rehearsal script: {error}");
+                                    }
+                                },
+                                None => {
+                                    self.transport_status =
+                                        "Save Script requires a source path; use Save Script As."
+                                            .to_owned();
+                                }
+                            },
+                            None => {
+                                self.transport_status =
+                                    "No loaded rehearsal script is available to save.".to_owned();
+                            }
+                        }
+                    }
+
+                    if ui.button("Save Script As…").clicked() {
+                        if let Some(destination) = rfd::FileDialog::new()
+                            .add_filter("Thespis rehearsal script", &["json"])
+                            .set_file_name("rehearsal-script.json")
+                            .save_file()
+                        {
+                            match self.script_document.as_mut() {
+                                Some(script_document) => {
+                                    match script::save_file(script_document, &destination) {
+                                        Ok(()) => {
+                                            script_document.source_path = Some(destination.clone());
+                                            self.script_dirty = false;
+                                            self.transport_status = format!(
+                                                "Saved rehearsal script as {}.",
+                                                destination.display()
+                                            );
+                                        }
+                                        Err(error) => {
+                                            self.transport_status =
+                                                format!("Unable to save rehearsal script: {error}");
+                                        }
+                                    }
+                                }
+                                None => {
+                                    self.transport_status =
+                                        "No loaded rehearsal script is available to save.".to_owned();
+                                }
+                            }
+                        }
+                    }
+                });
+
+                if self.script_dirty {
+                    ui.colored_label(
+                        egui::Color32::YELLOW,
+                        "Script Modified — Unsaved",
+                    );
+                }
             }
 
             ui.separator();
