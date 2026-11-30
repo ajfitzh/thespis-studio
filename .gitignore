@@ -10,3 +10,6 @@
 *.swo
 .idea/
 .vscode/
+
+# Local validation logs and handoff reports
+/.validation/

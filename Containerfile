@@ -1,6 +1,7 @@
 FROM docker.io/library/rust:1-bookworm
 
-RUN apt-get update \
+RUN rustup component add rustfmt clippy \
+ && apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       build-essential \
       pkg-config \
