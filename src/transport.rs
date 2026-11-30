@@ -8,6 +8,7 @@ use crate::{
     timeline::{self, ScoreTimeline},
 };
 use anyhow::{bail, Context, Result};
+use std::cmp::Reverse;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlaybackState {
@@ -162,16 +163,24 @@ impl Transport {
         let snapshot = self.snapshot();
 
         let measure_match = snapshot.current_measure.and_then(|current_measure| {
-            script_document.blocks.iter().rfind(|block| {
-                block
-                    .playback_link
-                    .music_ref
-                    .as_ref()
-                    .is_some_and(|music_ref| {
-                        current_measure >= music_ref.measure_start
-                            && current_measure <= music_ref.measure_end
-                    })
-            })
+            script_document
+                .blocks
+                .iter()
+                .enumerate()
+                .filter_map(|(index, block)| {
+                    let music_ref = block.playback_link.music_ref.as_ref()?;
+
+                    (current_measure >= music_ref.measure_start
+                        && current_measure <= music_ref.measure_end)
+                        .then_some((index, block, music_ref))
+                })
+                .min_by_key(|(index, _, music_ref)| {
+                    (
+                        music_ref.measure_end - music_ref.measure_start,
+                        Reverse(*index),
+                    )
+                })
+                .map(|(_, block, _)| block)
         });
 
         measure_match.or_else(|| {
@@ -419,21 +428,27 @@ mod tests {
     }
 
     #[test]
-    fn active_script_block_prefers_matching_measure_range() {
+    fn active_script_block_prefers_narrowest_matching_measure_range() {
         let timeline = timeline_fixture();
         let script_document = script::import_file("fixtures/timeline-rehearsal-script.json")
             .expect("script fixture should import");
 
         let mut transport = Transport::new(&timeline).expect("transport should initialize");
 
+        let measure_one_active = transport
+            .active_script_block(&script_document)
+            .expect("measure-one block should be active");
+
+        assert_eq!(measure_one_active.id, "cue-downbeat");
+
         transport
             .apply(TransportCommand::SeekMeasure(2))
             .expect("seek should succeed");
 
-        let active = transport
+        let measure_two_active = transport
             .active_script_block(&script_document)
             .expect("measure-two block should be active");
 
-        assert_eq!(active.id, "underscore-timeline");
+        assert_eq!(measure_two_active.id, "underscore-timeline");
     }
 }

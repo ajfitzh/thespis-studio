@@ -2,7 +2,6 @@ mod core;
 mod musicxml;
 mod script;
 mod timeline;
-#[allow(dead_code)]
 mod transport;
 mod tui;
 
