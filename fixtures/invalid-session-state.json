@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "last_musicxml_path": "../outside-project.musicxml",
+  "reader": {
+    "follow_playback": true,
+    "rehearsal_visibility": "show_all",
+    "cue_readout_mode": "disabled"
+  }
+}

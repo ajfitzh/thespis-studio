@@ -3,6 +3,7 @@ mod cue_readout;
 mod musicxml;
 mod project;
 mod script;
+mod session;
 mod timeline;
 mod transport;
 mod tui;
@@ -42,6 +43,8 @@ enum LaunchMode {
 struct CliOptions {
     mode: LaunchMode,
     project_path: Option<PathBuf>,
+    session_state_path: Option<PathBuf>,
+    write_session_path: Option<PathBuf>,
     open_path: Option<PathBuf>,
     script_path: Option<PathBuf>,
     soundfont_path: Option<PathBuf>,
@@ -64,13 +67,40 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    let rehearsal_project = match options.project_path.as_ref() {
+    let session_state = match options.session_state_path.as_ref() {
+        Some(session_state_path) => {
+            let session_state = session::import_file(session_state_path)?;
+            tracing::info!(
+                summary = %session::format_summary(&session_state),
+                "local session state loaded"
+            );
+            Some(session_state)
+        }
+        None => None,
+    };
+
+    let use_session_project = options.project_path.is_none()
+        && options.open_path.is_none()
+        && options.script_path.is_none();
+
+    let effective_project_path = options.project_path.as_ref().or_else(|| {
+        use_session_project
+            .then(|| {
+                session_state
+                    .as_ref()
+                    .and_then(|session_state| session_state.last_project_path.as_ref())
+            })
+            .flatten()
+    });
+
+    let rehearsal_project = match effective_project_path {
         Some(project_path) => {
-            if options.open_path.is_some()
-                || options.script_path.is_some()
-                || options.soundfont_path.is_some()
-                || options.render_wav_path.is_some()
-                || options.play_wav_path.is_some()
+            if options.project_path.is_some()
+                && (options.open_path.is_some()
+                    || options.script_path.is_some()
+                    || options.soundfont_path.is_some()
+                    || options.render_wav_path.is_some()
+                    || options.play_wav_path.is_some())
             {
                 bail!("--project cannot be combined with direct file-selection options")
             }
@@ -88,16 +118,34 @@ fn main() -> Result<()> {
     let selected_score_path = rehearsal_project
         .as_ref()
         .map(|project| project.musicxml_path.clone())
-        .or(options.open_path.clone());
+        .or(options.open_path.clone())
+        .or_else(|| {
+            session_state
+                .as_ref()
+                .and_then(|session_state| session_state.last_musicxml_path.clone())
+        });
 
     let selected_script_path = rehearsal_project
         .as_ref()
         .map(|project| project.script_path.clone())
-        .or(options.script_path.clone());
+        .or(options.script_path.clone())
+        .or_else(|| {
+            session_state
+                .as_ref()
+                .and_then(|session_state| session_state.last_script_path.clone())
+        });
+
+    let session_score_path = selected_score_path.clone();
+    let session_script_path = selected_script_path.clone();
 
     let reader_preferences = rehearsal_project
         .as_ref()
-        .map(|project| project.reader.clone());
+        .map(|project| project.reader.clone())
+        .or_else(|| {
+            session_state
+                .as_ref()
+                .map(|session_state| session_state.reader.clone())
+        });
 
     let preflight_summary = core::starter_project_preflight()?;
 
@@ -214,6 +262,28 @@ fn main() -> Result<()> {
         bail!("offline WAV rendering requires rebuilding with --features audio")
     }
 
+    if let Some(write_session_path) = options.write_session_path.as_ref() {
+        let session_to_write = session::SessionState {
+            schema_version: session::SESSION_SCHEMA_VERSION,
+            last_project_path: rehearsal_project
+                .as_ref()
+                .and_then(|project| project.source_path.clone()),
+            last_musicxml_path: session_score_path,
+            last_script_path: session_script_path,
+            last_selected_block_id: None,
+            reader: reader_preferences.clone().unwrap_or_default(),
+        };
+
+        session::save_file(&session_to_write, write_session_path)?;
+
+        println!(
+            "Saved local Thespis session state to {}.",
+            write_session_path.display()
+        );
+
+        return Ok(());
+    }
+
     if options.mode == LaunchMode::Default
         && (imported_score.is_some() || imported_script.is_some())
     {
@@ -266,6 +336,8 @@ fn parse_cli() -> Result<CliOptions> {
     let mut args = std::env::args().skip(1);
     let mut mode = LaunchMode::Default;
     let mut project_path = None;
+    let mut session_state_path = None;
+    let mut write_session_path = None;
     let mut open_path = None;
     let mut script_path = None;
     let mut soundfont_path = None;
@@ -285,6 +357,24 @@ fn parse_cli() -> Result<CliOptions> {
 
                 if project_path.replace(PathBuf::from(path)).is_some() {
                     bail!("--project may be provided only once");
+                }
+            }
+            "--session-state" => {
+                let path = args
+                    .next()
+                    .context("missing session-state path after --session-state")?;
+
+                if session_state_path.replace(PathBuf::from(path)).is_some() {
+                    bail!("--session-state may be provided only once");
+                }
+            }
+            "--write-session" => {
+                let path = args
+                    .next()
+                    .context("missing output path after --write-session")?;
+
+                if write_session_path.replace(PathBuf::from(path)).is_some() {
+                    bail!("--write-session may be provided only once");
                 }
             }
             "--open" => {
@@ -350,6 +440,8 @@ fn parse_cli() -> Result<CliOptions> {
             "--help" | "-h" => {
                 if mode != LaunchMode::Default
                     || project_path.is_some()
+                    || session_state_path.is_some()
+                    || write_session_path.is_some()
                     || open_path.is_some()
                     || script_path.is_some()
                     || soundfont_path.is_some()
@@ -372,6 +464,8 @@ fn parse_cli() -> Result<CliOptions> {
     Ok(CliOptions {
         mode,
         project_path,
+        session_state_path,
+        write_session_path,
         open_path,
         script_path,
         soundfont_path,
@@ -518,8 +612,10 @@ USAGE:
     thespis-studio [OPTION] [--open <PATH>] [--script <PATH>]
 
 OPTIONS:
-    --project <PATH> Launch from a rehearsal-project .json configuration.
-    --open <PATH>    Read a .xml, .musicxml, or compressed .mxl score.
+    --project <PATH>       Launch from a rehearsal-project .json configuration.
+    --session-state <PATH> Load local session paths and reader preferences.
+    --write-session <PATH> Save current launch paths and reader preferences locally.
+    --open <PATH>          Read a .xml, .musicxml, or compressed .mxl score.
     --script <PATH>     Read a Thespis rehearsal-script .json file.
     --soundfont <PATH>  Select an SF2 SoundFont for offline WAV synthesis.
     --render-wav <PATH> Render an imported score-partwise timeline to stereo PCM WAV.

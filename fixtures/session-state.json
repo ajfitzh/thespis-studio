@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "last_project_path": null,
+  "last_musicxml_path": "fixtures/timeline.musicxml",
+  "last_script_path": "fixtures/timeline-rehearsal-script.json",
+  "last_selected_block_id": "line-elena-timeline",
+  "reader": {
+    "follow_playback": false,
+    "selected_character": "ELENA",
+    "rehearsal_visibility": "dim_character",
+    "cue_readout_mode": "pre_recorded_cue_audio"
+  }
+}

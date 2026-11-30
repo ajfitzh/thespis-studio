@@ -16,3 +16,6 @@
 
 # Locally obtained third-party audio assets; do not commit binaries.
 /assets/
+
+# Local Thespis Studio session state; never commit personal workspace state.
+/.thespis/
