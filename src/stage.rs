@@ -57,12 +57,9 @@ pub struct RgbColor {
     pub blue: u8,
 }
 
-// The snapshot API is intentionally available to future non-GUI consumers even though
-// the current minimal build does not expose an export command.
-#[allow(dead_code)]
 pub const VISUALIZER_SNAPSHOT_SCHEMA_VERSION: u32 = 1;
+pub const DEFAULT_VISUALIZER_SNAPSHOT_PATH: &str = ".thespis/visualizer-state.json";
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VisualizerSnapshot {
     pub schema_version: u32,
@@ -278,7 +275,6 @@ pub fn format_active_lighting_cue(
     )
 }
 
-#[allow(dead_code)]
 pub fn visualizer_snapshot(
     stage_map: &StageMap,
     active_script_block_id: Option<&str>,
@@ -296,7 +292,6 @@ pub fn visualizer_snapshot(
     }
 }
 
-#[allow(dead_code)]
 pub fn save_visualizer_snapshot(
     stage_map: &StageMap,
     active_script_block_id: Option<&str>,

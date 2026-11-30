@@ -338,6 +338,13 @@ pub fn run(
 
                     return Ok(());
                 }
+                KeyCode::Char('e') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    export_visualizer_snapshot(
+                        script_document.as_ref(),
+                        active_block_id.as_deref(),
+                        &mut reader.status,
+                    );
+                }
                 KeyCode::Char('e') => {
                     begin_edit(script_document.as_ref(), reader.selected_index, &mut reader)
                 }
@@ -524,6 +531,35 @@ fn save_current_edit(script_document: Option<&mut ScriptDocument>, reader: &mut 
         }
         Err(error) => {
             reader.status = format!("Unable to save edited script: {error}");
+        }
+    }
+}
+
+fn export_visualizer_snapshot(
+    script_document: Option<&ScriptDocument>,
+    active_script_block_id: Option<&str>,
+    status: &mut String,
+) {
+    let Some(stage_map) =
+        script_document.and_then(|script_document| script_document.runtime_stage_map.as_ref())
+    else {
+        *status = "No stage map is attached to the active rehearsal project.".to_owned();
+        return;
+    };
+
+    match stage::save_visualizer_snapshot(
+        stage_map,
+        active_script_block_id,
+        stage::DEFAULT_VISUALIZER_SNAPSHOT_PATH,
+    ) {
+        Ok(()) => {
+            *status = format!(
+                "Exported visualizer snapshot to {}.",
+                stage::DEFAULT_VISUALIZER_SNAPSHOT_PATH
+            );
+        }
+        Err(error) => {
+            *status = format!("Unable to export visualizer snapshot: {error}");
         }
     }
 }
@@ -934,7 +970,7 @@ Active cue: {cue_label}
         )
     } else {
         "Controls: Up/Down or j/k select | e edit | Enter jump | Space play/pause | s stop | l loop vamp\n\
-         f Follow Playback | c character | h rehearsal mode | r cue readout | Ctrl-L save session | q/Esc exit"
+         f Follow Playback | c character | h rehearsal mode | r cue readout | Ctrl-E export snapshot | Ctrl-L save session | q/Esc exit"
             .to_owned()
     };
 

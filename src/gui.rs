@@ -217,7 +217,7 @@ impl StudioApp {
         match stage::save_visualizer_snapshot(
             &stage_map,
             active_script_block_id,
-            ".thespis/visualizer-state.json",
+            stage::DEFAULT_VISUALIZER_SNAPSHOT_PATH,
         ) {
             Ok(()) => {
                 self.transport_status =
