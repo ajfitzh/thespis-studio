@@ -4,6 +4,8 @@ mod musicxml;
 mod project;
 mod script;
 mod session;
+#[allow(dead_code)]
+mod show_runtime;
 mod stage;
 mod timeline;
 mod transport;
