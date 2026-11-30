@@ -742,22 +742,23 @@ fn index_review_queue(
     Ok(review_by_block_id)
 }
 
-fn validate_delivery_mode(source_block: &NommerBlock) -> Result<()> {
-    let delivery_mode = source_block.delivery_mode.as_deref().with_context(|| {
-        format!(
-            "Nommer block {} is missing required delivery_mode metadata",
-            source_block.id
-        )
-    })?;
-
-    match delivery_mode {
-        "Spoken" | "Sung" | "Underscore" | "SpokenOverMusic" | "Unknown" => Ok(()),
-        _ => bail!(
+fn normalized_delivery_mode(source_block: &NommerBlock) -> Result<String> {
+    match source_block.delivery_mode.as_deref() {
+        None => Ok("Unknown".to_owned()),
+        Some("Spoken" | "Sung" | "Underscore" | "SpokenOverMusic" | "Unknown") => Ok(source_block
+            .delivery_mode
+            .clone()
+            .expect("recognized delivery mode must be present")),
+        Some(delivery_mode) => bail!(
             "Nommer block {} has unsupported delivery_mode {}",
             source_block.id,
             delivery_mode
         ),
     }
+}
+
+fn validate_delivery_mode(source_block: &NommerBlock) -> Result<()> {
+    normalized_delivery_mode(source_block).map(|_| ())
 }
 
 /// Generates an atomic, page-scoped Thespis import from a verified Nommer
@@ -1050,7 +1051,7 @@ fn normalize_core_script(
             nommer: Some(NommerProvenance {
                 input_hash: pass3.input_hash.clone(),
                 original_block_type: source_block.block_type.clone(),
-                delivery_mode: source_block.delivery_mode.clone(),
+                delivery_mode: Some(normalized_delivery_mode(source_block)?),
                 confidence: source_block.confidence,
                 source_page: source_block.line.source_page,
                 line_idx: source_block.line.line_idx,
@@ -1555,7 +1556,7 @@ pub fn normalize_page_scoped_script(
             nommer: Some(NommerProvenance {
                 input_hash: pass3.input_hash.clone(),
                 original_block_type: source_block.block_type.clone(),
-                delivery_mode: source_block.delivery_mode.clone(),
+                delivery_mode: Some(normalized_delivery_mode(source_block)?),
                 confidence: source_block.confidence,
                 source_page: source_block.line.source_page,
                 line_idx: source_block.line.line_idx,
@@ -2334,6 +2335,44 @@ mod block_kind_normalization_tests {
         assert_eq!(
             normalize_block_kind("ScoreNotationFragment", Some("Spoken")),
             ScriptBlockKind::StageDirection
+        );
+    }
+}
+
+#[cfg(test)]
+mod delivery_mode_tests {
+    use super::*;
+
+    #[test]
+    fn missing_source_delivery_mode_is_represented_as_unknown() {
+        let block = NommerBlock {
+            id: "missing-delivery-mode".to_owned(),
+            line: NommerLine {
+                id: "missing-delivery-mode".to_owned(),
+                source_page: 1,
+                line_idx: 1,
+                text: "Example lyric.".to_owned(),
+                bbox: NommerBoundingBox {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 1.0,
+                    h: 1.0,
+                },
+            },
+            block_type: "Lyric".to_owned(),
+            confidence: 1.0,
+            delivery_mode: None,
+            song_context: None,
+            notes: Vec::new(),
+        };
+
+        assert_eq!(
+            normalized_delivery_mode(&block).expect("missing mode should normalize"),
+            "Unknown"
+        );
+        assert_eq!(
+            normalize_block_kind(&block.block_type, block.delivery_mode.as_deref()),
+            ScriptBlockKind::Lyric
         );
     }
 }
