@@ -6,6 +6,7 @@ use crate::{
     musicxml::{self, ScoreDocument},
     project::ReaderPreferences,
     script::{self, BlockVisibility, PlaybackLink, RehearsalVisibility, ScriptDocument},
+    session,
     timeline::{self, ScoreTimeline},
     transport::{PlaybackState, Transport, TransportCommand},
 };
@@ -135,6 +136,43 @@ impl StudioApp {
             editing_block_id: None,
             editing_text: String::new(),
             script_dirty: false,
+        }
+    }
+
+    fn save_local_session(&mut self) {
+        let selected_block_id = self.selected_block_id.clone();
+
+        let session_state = session::SessionState {
+            schema_version: session::SESSION_SCHEMA_VERSION,
+            last_project_path: self
+                .script_document
+                .as_ref()
+                .and_then(|script_document| script_document.runtime_project_path.clone()),
+            last_musicxml_path: self
+                .score
+                .as_ref()
+                .and_then(|score| score.source_path.clone()),
+            last_script_path: self
+                .script_document
+                .as_ref()
+                .and_then(|script_document| script_document.source_path.clone()),
+            last_selected_block_id: selected_block_id,
+            reader: ReaderPreferences {
+                follow_playback: self.follow_playback,
+                selected_character: self.selected_character.clone(),
+                rehearsal_visibility: self.rehearsal_visibility,
+                cue_readout_mode: self.cue_readout_mode,
+            },
+        };
+
+        match session::save_file(&session_state, ".thespis/session-state.json") {
+            Ok(()) => {
+                self.transport_status =
+                    "Saved local session state to .thespis/session-state.json.".to_owned();
+            }
+            Err(error) => {
+                self.transport_status = format!("Unable to save local session state: {error}");
+            }
         }
     }
 
@@ -431,6 +469,10 @@ impl eframe::App for StudioApp {
                     {
                         self.load_script(path);
                     }
+                }
+
+                if ui.button("Save Session State").clicked() {
+                    self.save_local_session();
                 }
 
                 if ui.button("Clear imported files").clicked() {

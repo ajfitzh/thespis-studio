@@ -183,6 +183,8 @@ fn main() -> Result<()> {
         if let Some(soundfont_path) = &project.soundfont_path {
             script_document.runtime_soundfont_path = Some(soundfont_path.clone());
         }
+
+        script_document.runtime_project_path = project.source_path.clone();
     }
 
     if let Some((block_id, replacement_text)) = options.edit_block_text.as_ref() {

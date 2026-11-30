@@ -6,6 +6,7 @@ use crate::{
     musicxml::ScoreDocument,
     project::ReaderPreferences,
     script::{self, BlockVisibility, PlaybackLink, RehearsalVisibility, ScriptDocument},
+    session,
     timeline::{self, ScoreTimeline},
     transport::{PlaybackState, Transport, TransportCommand},
 };
@@ -20,6 +21,7 @@ use ratatui::{
 use std::time::{Duration, Instant};
 
 const VISIBLE_SCRIPT_BLOCKS: usize = 9;
+const DEFAULT_SESSION_PATH: &str = ".thespis/session-state.json";
 
 struct ReaderState {
     selected_index: usize,
@@ -301,7 +303,14 @@ pub fn run(
                 .map(|block| block.id.clone());
 
             match key.code {
-                KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
+                KeyCode::Char('q') | KeyCode::Esc => {
+                    if let Err(error) = save_local_session(score, script_document.as_ref(), &reader)
+                    {
+                        eprintln!("Thespis session save warning: {error}");
+                    }
+
+                    return Ok(());
+                }
                 KeyCode::Char('e') => {
                     begin_edit(script_document.as_ref(), reader.selected_index, &mut reader)
                 }
@@ -362,6 +371,17 @@ pub fn run(
                         reader.selected_index,
                         &mut reader.status,
                     );
+                }
+                KeyCode::Char('l') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    match save_local_session(score, script_document.as_ref(), &reader) {
+                        Ok(()) => {
+                            reader.status =
+                                format!("Saved local session state to {DEFAULT_SESSION_PATH}.");
+                        }
+                        Err(error) => {
+                            reader.status = format!("Unable to save local session state: {error}");
+                        }
+                    }
                 }
                 KeyCode::Char('l') => toggle_selected_vamp_loop(
                     script_document.as_ref(),
@@ -479,6 +499,34 @@ fn save_current_edit(script_document: Option<&mut ScriptDocument>, reader: &mut 
             reader.status = format!("Unable to save edited script: {error}");
         }
     }
+}
+
+fn save_local_session(
+    score: Option<&ScoreDocument>,
+    script_document: Option<&ScriptDocument>,
+    reader: &ReaderState,
+) -> Result<()> {
+    let selected_block_id = script_document
+        .and_then(|script_document| script_document.blocks.get(reader.selected_index))
+        .map(|block| block.id.clone());
+
+    let session_state = session::SessionState {
+        schema_version: session::SESSION_SCHEMA_VERSION,
+        last_project_path: script_document
+            .and_then(|script_document| script_document.runtime_project_path.clone()),
+        last_musicxml_path: score.and_then(|score| score.source_path.clone()),
+        last_script_path: script_document
+            .and_then(|script_document| script_document.source_path.clone()),
+        last_selected_block_id: selected_block_id,
+        reader: ReaderPreferences {
+            follow_playback: reader.follow_playback,
+            selected_character: reader.selected_character.clone(),
+            rehearsal_visibility: reader.rehearsal_visibility,
+            cue_readout_mode: reader.cue_readout_mode,
+        },
+    };
+
+    session::save_file(&session_state, DEFAULT_SESSION_PATH)
 }
 
 fn toggle_play_pause(transport: Option<&mut Transport>, status: &mut String) {
@@ -820,7 +868,7 @@ fn render(
         )
     } else {
         "Controls: Up/Down or j/k select | e edit | Enter jump | Space play/pause | s stop | l loop vamp\n\
-         f Follow Playback | c character | h rehearsal mode | r cue readout | q/Esc exit"
+         f Follow Playback | c character | h rehearsal mode | r cue readout | Ctrl-L save session | q/Esc exit"
             .to_owned()
     };
 

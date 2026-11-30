@@ -23,6 +23,9 @@ pub struct ScriptDocument {
 
     #[serde(skip)]
     pub runtime_soundfont_path: Option<PathBuf>,
+
+    #[serde(skip)]
+    pub runtime_project_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
