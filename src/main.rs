@@ -10,6 +10,9 @@ mod tui;
 mod audio;
 
 #[cfg(feature = "audio")]
+mod audio_playback;
+
+#[cfg(feature = "audio")]
 mod audio_render;
 
 #[cfg(feature = "gui")]
@@ -38,6 +41,7 @@ struct CliOptions {
     script_path: Option<PathBuf>,
     soundfont_path: Option<PathBuf>,
     render_wav_path: Option<PathBuf>,
+    play_wav_path: Option<PathBuf>,
 }
 
 fn main() -> Result<()> {
@@ -80,6 +84,17 @@ fn main() -> Result<()> {
     };
 
     #[cfg(feature = "audio")]
+    if let Some(wav_path) = options.play_wav_path.as_ref() {
+        if options.render_wav_path.is_some() || options.soundfont_path.is_some() {
+            bail!("--play-wav cannot be combined with --soundfont or --render-wav")
+        }
+
+        let playback_report = audio_playback::play_wav_blocking(wav_path)?;
+        println!("{playback_report}");
+        return Ok(());
+    }
+
+    #[cfg(feature = "audio")]
     if options.render_wav_path.is_some() || options.soundfont_path.is_some() {
         let output_path = options
             .render_wav_path
@@ -104,6 +119,11 @@ fn main() -> Result<()> {
 
         println!("{render_report}");
         return Ok(());
+    }
+
+    #[cfg(not(feature = "audio"))]
+    if options.play_wav_path.is_some() {
+        bail!("audio playback requires rebuilding with --features audio")
     }
 
     #[cfg(not(feature = "audio"))]
@@ -155,6 +175,7 @@ fn parse_cli() -> Result<CliOptions> {
     let mut script_path = None;
     let mut soundfont_path = None;
     let mut render_wav_path = None;
+    let mut play_wav_path = None;
 
     while let Some(argument) = args.next() {
         match argument.as_str() {
@@ -190,12 +211,20 @@ fn parse_cli() -> Result<CliOptions> {
                     bail!("--render-wav may be provided only once");
                 }
             }
+            "--play-wav" => {
+                let path = args.next().context("missing WAV path after --play-wav")?;
+
+                if play_wav_path.replace(PathBuf::from(path)).is_some() {
+                    bail!("--play-wav may be provided only once");
+                }
+            }
             "--help" | "-h" => {
                 if mode != LaunchMode::Default
                     || open_path.is_some()
                     || script_path.is_some()
                     || soundfont_path.is_some()
                     || render_wav_path.is_some()
+                    || play_wav_path.is_some()
                 {
                     bail!("--help cannot be combined with other options");
                 }
@@ -214,6 +243,7 @@ fn parse_cli() -> Result<CliOptions> {
         script_path,
         soundfont_path,
         render_wav_path,
+        play_wav_path,
     })
 }
 
@@ -337,6 +367,7 @@ OPTIONS:
     --script <PATH>     Read a Thespis rehearsal-script .json file.
     --soundfont <PATH>  Select an SF2 SoundFont for offline WAV synthesis.
     --render-wav <PATH> Render an imported score-partwise timeline to stereo PCM WAV.
+    --play-wav <PATH>   Play a rendered WAV through the default local audio device.
     --tui               Launch the terminal interface; optionally use with --open and --script.
     --gui            Launch the graphical interface; optionally use with --open and --script.
     -h, --help       Show this help text.
