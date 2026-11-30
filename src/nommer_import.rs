@@ -6,7 +6,13 @@ use crate::script::{
 };
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+use zip::ZipArchive;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Pass3Document {
@@ -123,6 +129,517 @@ pub struct NommerAlignmentEvidence {
     pub confidence: f32,
     pub rationale: String,
     pub source_target_title: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct NommerHandoffPackage {
+    pub handoff_dir: PathBuf,
+    pub manifest: HandoffManifest,
+    pub decisions: MappingDecisionManifest,
+    pub inventory: IntegrityInventory,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct HandoffManifest {
+    pub schema_version: u32,
+    pub handoff_id: String,
+    pub show: HandoffShow,
+    pub mapping_decisions: HandoffFileReference,
+    pub artifact_integrity_inventory: HandoffFileReference,
+    pub musicxml_contexts: MusicXmlContexts,
+
+    #[serde(default)]
+    pub prohibited_inferences: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct HandoffShow {
+    pub slug: String,
+    pub nommer_input_hash: String,
+    pub source_run_dir: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct HandoffFileReference {
+    pub path: String,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct MusicXmlContexts {
+    pub integration_mode: String,
+
+    #[serde(default)]
+    pub accepted_contexts: Vec<AcceptedMusicXmlContext>,
+
+    #[serde(default)]
+    pub deferred_contexts: Vec<DeferredMusicXmlContext>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AcceptedMusicXmlContext {
+    pub candidate_id: String,
+    pub source_pdf_page: usize,
+    pub status: String,
+    pub eligible_for_thespis_project_generation: bool,
+    pub musicxml_asset: MusicXmlAsset,
+    pub score_aggregate: ScoreAggregate,
+
+    #[serde(default)]
+    pub caveat: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct DeferredMusicXmlContext {
+    pub candidate_id: String,
+    pub source_pdf_page: usize,
+    pub status: String,
+    pub eligible_for_thespis_project_generation: bool,
+    pub reason: String,
+    pub caveat: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct MusicXmlAsset {
+    pub source_path: String,
+    pub sha256: String,
+    pub bytes: u64,
+
+    #[serde(default)]
+    pub internal_musicxml_members: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ScoreAggregate {
+    pub id: String,
+    pub title: String,
+    pub measure_count: usize,
+
+    #[serde(default)]
+    pub part_ids: Vec<String>,
+
+    #[serde(default)]
+    pub tempo: Option<String>,
+
+    #[serde(default)]
+    pub key: Option<String>,
+
+    #[serde(default)]
+    pub time: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct IntegrityInventory {
+    pub schema_version: u32,
+    pub show: String,
+    pub source_run_dir: String,
+
+    #[serde(default)]
+    pub source_artifacts: Vec<IntegrityArtifact>,
+
+    #[serde(default)]
+    pub validated_musicxml_assets: Vec<IntegrityMusicXmlAsset>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct IntegrityArtifact {
+    pub logical_name: String,
+    pub source_path: String,
+    pub sha256: String,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct IntegrityMusicXmlAsset {
+    pub candidate_id: String,
+    pub source_path: String,
+    pub sha256: String,
+    pub bytes: u64,
+    pub source_pdf_page: usize,
+    pub status: String,
+
+    #[serde(default)]
+    pub internal_musicxml_members: Vec<String>,
+}
+
+pub fn load_verified_handoff(handoff_dir: impl AsRef<Path>) -> Result<NommerHandoffPackage> {
+    let handoff_dir = handoff_dir.as_ref();
+
+    if !handoff_dir.is_dir() {
+        bail!(
+            "Nommer handoff directory does not exist: {}",
+            handoff_dir.display()
+        )
+    }
+
+    let manifest_path = handoff_dir.join("handoff-manifest.json");
+
+    let manifest: HandoffManifest = read_json_file(&manifest_path).with_context(|| {
+        format!(
+            "could not load handoff manifest {}",
+            manifest_path.display()
+        )
+    })?;
+
+    if manifest.schema_version != 1 {
+        bail!(
+            "unsupported Nommer handoff schema {}; expected 1",
+            manifest.schema_version
+        )
+    }
+
+    if manifest.handoff_id.trim().is_empty() {
+        bail!("Nommer handoff ID must not be empty")
+    }
+
+    if manifest.show.slug.trim().is_empty() {
+        bail!("Nommer handoff show slug must not be empty")
+    }
+
+    let decisions_path = resolve_handoff_reference(handoff_dir, &manifest.mapping_decisions.path)?;
+
+    verify_file_integrity(
+        &decisions_path,
+        None,
+        &manifest.mapping_decisions.sha256,
+        "mapping-decisions manifest reference",
+    )?;
+
+    let inventory_path =
+        resolve_handoff_reference(handoff_dir, &manifest.artifact_integrity_inventory.path)?;
+
+    verify_file_integrity(
+        &inventory_path,
+        None,
+        &manifest.artifact_integrity_inventory.sha256,
+        "integrity-inventory manifest reference",
+    )?;
+
+    let decisions: MappingDecisionManifest =
+        read_json_file(&decisions_path).with_context(|| {
+            format!(
+                "could not load mapping decisions {}",
+                decisions_path.display()
+            )
+        })?;
+
+    let inventory: IntegrityInventory = read_json_file(&inventory_path).with_context(|| {
+        format!(
+            "could not load integrity inventory {}",
+            inventory_path.display()
+        )
+    })?;
+
+    validate_handoff_consistency(&manifest, &decisions, &inventory)?;
+    verify_inventory_artifacts(&inventory)?;
+    verify_accepted_musicxml_contexts(&manifest, &inventory)?;
+
+    Ok(NommerHandoffPackage {
+        handoff_dir: handoff_dir.to_path_buf(),
+        manifest,
+        decisions,
+        inventory,
+    })
+}
+
+fn validate_handoff_consistency(
+    manifest: &HandoffManifest,
+    decisions: &MappingDecisionManifest,
+    inventory: &IntegrityInventory,
+) -> Result<()> {
+    if decisions.schema_version != 1 {
+        bail!(
+            "unsupported Nommer mapping-decision schema {}; expected 1",
+            decisions.schema_version
+        )
+    }
+
+    if inventory.schema_version != 1 {
+        bail!(
+            "unsupported Nommer integrity-inventory schema {}; expected 1",
+            inventory.schema_version
+        )
+    }
+
+    if decisions.show != manifest.show.slug {
+        bail!(
+            "mapping-decision show {} does not match handoff show {}",
+            decisions.show,
+            manifest.show.slug
+        )
+    }
+
+    if inventory.show != manifest.show.slug {
+        bail!(
+            "integrity-inventory show {} does not match handoff show {}",
+            inventory.show,
+            manifest.show.slug
+        )
+    }
+
+    if decisions.source_run_dir != manifest.show.source_run_dir {
+        bail!("mapping-decision source_run_dir does not match handoff manifest")
+    }
+
+    if inventory.source_run_dir != manifest.show.source_run_dir {
+        bail!("integrity-inventory source_run_dir does not match handoff manifest")
+    }
+
+    if manifest.musicxml_contexts.integration_mode != "provisional_page_scoped" {
+        bail!(
+            "unsupported Nommer integration mode {}; expected provisional_page_scoped",
+            manifest.musicxml_contexts.integration_mode
+        )
+    }
+
+    let mut decision_block_ids = BTreeSet::new();
+
+    for decision in &decisions.decisions {
+        if decision.block_id.trim().is_empty() {
+            bail!("mapping decision block_id must not be empty")
+        }
+
+        if !decision_block_ids.insert(decision.block_id.as_str()) {
+            bail!(
+                "mapping decisions contain duplicate decision for block {}",
+                decision.block_id
+            )
+        }
+
+        if decision.score_aggregate_id.trim().is_empty()
+            || decision.score_aggregate_title.trim().is_empty()
+        {
+            bail!(
+                "mapping decision {} must include aggregate ID and title",
+                decision.block_id
+            )
+        }
+    }
+
+    Ok(())
+}
+
+fn verify_inventory_artifacts(inventory: &IntegrityInventory) -> Result<()> {
+    for artifact in &inventory.source_artifacts {
+        verify_file_integrity(
+            Path::new(&artifact.source_path),
+            Some(artifact.bytes),
+            &artifact.sha256,
+            &artifact.logical_name,
+        )?;
+    }
+
+    Ok(())
+}
+
+fn verify_accepted_musicxml_contexts(
+    manifest: &HandoffManifest,
+    inventory: &IntegrityInventory,
+) -> Result<()> {
+    let inventory_assets = inventory
+        .validated_musicxml_assets
+        .iter()
+        .map(|asset| (asset.candidate_id.as_str(), asset))
+        .collect::<BTreeMap<_, _>>();
+
+    let mut candidate_ids = BTreeSet::new();
+
+    for context in &manifest.musicxml_contexts.accepted_contexts {
+        if !context.eligible_for_thespis_project_generation {
+            bail!(
+                "accepted MusicXML context {} is not eligible for Thespis project generation",
+                context.candidate_id
+            )
+        }
+
+        if !candidate_ids.insert(context.candidate_id.as_str()) {
+            bail!(
+                "handoff manifest contains duplicate accepted MusicXML candidate {}",
+                context.candidate_id
+            )
+        }
+
+        if context.score_aggregate.id != context.candidate_id {
+            bail!(
+                "accepted MusicXML context {} aggregate ID does not match candidate ID {}",
+                context.score_aggregate.id,
+                context.candidate_id
+            )
+        }
+
+        let inventory_asset = inventory_assets
+            .get(context.candidate_id.as_str())
+            .with_context(|| {
+                format!(
+                    "accepted MusicXML candidate {} is absent from integrity inventory",
+                    context.candidate_id
+                )
+            })?;
+
+        if inventory_asset.source_path != context.musicxml_asset.source_path
+            || inventory_asset.sha256 != context.musicxml_asset.sha256
+            || inventory_asset.bytes != context.musicxml_asset.bytes
+        {
+            bail!(
+                "accepted MusicXML candidate {} differs between handoff manifest and integrity inventory",
+                context.candidate_id
+            )
+        }
+
+        verify_file_integrity(
+            Path::new(&context.musicxml_asset.source_path),
+            Some(context.musicxml_asset.bytes),
+            &context.musicxml_asset.sha256,
+            &context.candidate_id,
+        )?;
+
+        verify_mxl_members(
+            Path::new(&context.musicxml_asset.source_path),
+            &context.musicxml_asset.internal_musicxml_members,
+            &context.candidate_id,
+        )?;
+    }
+
+    Ok(())
+}
+
+fn resolve_handoff_reference(handoff_dir: &Path, value: &str) -> Result<PathBuf> {
+    let reference = Path::new(value);
+
+    if reference.is_absolute() {
+        return Ok(reference.to_path_buf());
+    }
+
+    if reference
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        bail!("handoff reference must not contain parent-directory traversal: {value}")
+    }
+
+    Ok(handoff_dir.join(reference))
+}
+
+fn read_json_file<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T> {
+    let source =
+        fs::read_to_string(path).with_context(|| format!("could not read {}", path.display()))?;
+
+    serde_json::from_str(&source)
+        .with_context(|| format!("JSON document is invalid: {}", path.display()))
+}
+
+fn verify_file_integrity(
+    path: &Path,
+    expected_bytes: Option<u64>,
+    expected_sha256: &str,
+    description: &str,
+) -> Result<()> {
+    let metadata = fs::metadata(path)
+        .with_context(|| format!("{description} does not exist: {}", path.display()))?;
+
+    if !metadata.is_file() {
+        bail!("{description} is not a regular file: {}", path.display())
+    }
+
+    if let Some(expected_bytes) = expected_bytes {
+        if metadata.len() != expected_bytes {
+            bail!(
+                "{description} byte count {} does not match expected {} for {}",
+                metadata.len(),
+                expected_bytes,
+                path.display()
+            )
+        }
+    }
+
+    let actual_sha256 = sha256_file(path)?;
+
+    if actual_sha256 != expected_sha256 {
+        bail!(
+            "{description} SHA-256 mismatch for {}: expected {}, got {}",
+            path.display(),
+            expected_sha256,
+            actual_sha256
+        )
+    }
+
+    Ok(())
+}
+
+fn sha256_file(path: &Path) -> Result<String> {
+    let output = Command::new("sha256sum")
+        .arg(path)
+        .output()
+        .with_context(|| format!("could not execute sha256sum for {}", path.display()))?;
+
+    if !output.status.success() {
+        bail!(
+            "sha256sum failed for {}: {}",
+            path.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        )
+    }
+
+    let stdout = String::from_utf8(output.stdout).context("sha256sum returned non-UTF-8 output")?;
+
+    stdout
+        .split_whitespace()
+        .next()
+        .map(str::to_owned)
+        .context("sha256sum returned no digest")
+}
+
+fn verify_mxl_members(path: &Path, expected_members: &[String], candidate_id: &str) -> Result<()> {
+    if expected_members.is_empty() {
+        bail!(
+            "accepted MusicXML candidate {candidate_id} has no expected internal MusicXML members"
+        )
+    }
+
+    let file =
+        fs::File::open(path).with_context(|| format!("could not open MXL {}", path.display()))?;
+
+    let mut archive = ZipArchive::new(file)
+        .with_context(|| format!("MXL is not a readable ZIP archive: {}", path.display()))?;
+
+    for expected_member in expected_members {
+        archive.by_name(expected_member).with_context(|| {
+            format!(
+                "MXL {} for candidate {candidate_id} is missing expected member {expected_member}",
+                path.display()
+            )
+        })?;
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod handoff_tests {
+    use super::*;
+
+    #[test]
+    fn resolves_relative_handoff_references_within_handoff_directory() {
+        let handoff_dir = Path::new("/tmp/nommer-handoff");
+        let resolved = resolve_handoff_reference(handoff_dir, "mapping-decisions.json")
+            .expect("relative reference should resolve");
+
+        assert_eq!(
+            resolved,
+            PathBuf::from("/tmp/nommer-handoff/mapping-decisions.json")
+        );
+    }
+
+    #[test]
+    fn rejects_parent_directory_handoff_reference() {
+        let error = resolve_handoff_reference(
+            Path::new("/tmp/nommer-handoff"),
+            "../mapping-decisions.json",
+        )
+        .expect_err("parent-directory traversal must fail");
+
+        assert!(error.to_string().contains("parent-directory traversal"));
+    }
 }
 
 pub fn parse_pass3(source: &str) -> Result<Pass3Document> {
