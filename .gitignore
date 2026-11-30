@@ -1,0 +1,12 @@
+# Rust build output
+/target/
+
+# Container-local Cargo cache used by Podman commands
+/.cargo-container/
+
+# Common local/editor artifacts
+.DS_Store
+*.swp
+*.swo
+.idea/
+.vscode/
