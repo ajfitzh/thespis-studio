@@ -70,6 +70,38 @@
           }
         ]
       }
+    ],
+    "lighting_cues": [
+      {
+        "script_block_id": "cue-downbeat",
+        "label": "Cool Blue Preset",
+        "color": {
+          "red": 70,
+          "green": 125,
+          "blue": 220
+        },
+        "intensity": 0.42
+      },
+      {
+        "script_block_id": "line-elena-timeline",
+        "label": "Warm Amber Focus",
+        "color": {
+          "red": 232,
+          "green": 155,
+          "blue": 72
+        },
+        "intensity": 0.62
+      },
+      {
+        "script_block_id": "vamp-timeline",
+        "label": "Vamp Magenta",
+        "color": {
+          "red": 186,
+          "green": 74,
+          "blue": 176
+        },
+        "intensity": 0.54
+      }
     ]
   }
 }

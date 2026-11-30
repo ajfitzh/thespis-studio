@@ -256,15 +256,13 @@ mod tests {
         let reloaded = import_file(&destination).expect("saved project should reload");
 
         assert!(reloaded.stage_map.is_some());
-        assert_eq!(
-            reloaded
-                .stage_map
-                .as_ref()
-                .expect("stage map should be present")
-                .blocking_cues
-                .len(),
-            3
-        );
+        let stage_map = reloaded
+            .stage_map
+            .as_ref()
+            .expect("stage map should be present");
+
+        assert_eq!(stage_map.blocking_cues.len(), 3);
+        assert_eq!(stage_map.lighting_cues.len(), 3);
 
         let _ = std::fs::remove_file(destination);
     }

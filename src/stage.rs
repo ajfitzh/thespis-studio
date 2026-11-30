@@ -13,6 +13,9 @@ pub struct StageMap {
 
     #[serde(default)]
     pub blocking_cues: Vec<BlockingCue>,
+
+    #[serde(default)]
+    pub lighting_cues: Vec<LightingCue>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -37,6 +40,21 @@ pub struct BlockingCue {
 
     #[serde(default)]
     pub actor_positions: Vec<ActorPosition>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LightingCue {
+    pub script_block_id: String,
+    pub label: String,
+    pub color: RgbColor,
+    pub intensity: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RgbColor {
+    pub red: u8,
+    pub green: u8,
+    pub blue: u8,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -106,6 +124,24 @@ pub fn validate(stage_map: &StageMap) -> Result<()> {
         }
     }
 
+    let mut lighting_cue_script_block_ids = HashSet::new();
+
+    for lighting_cue in &stage_map.lighting_cues {
+        validate_nonempty(
+            &lighting_cue.script_block_id,
+            "lighting cue script_block_id",
+        )?;
+        validate_nonempty(&lighting_cue.label, "lighting cue label")?;
+        validate_unit_interval(lighting_cue.intensity, "lighting cue intensity")?;
+
+        if !lighting_cue_script_block_ids.insert(lighting_cue.script_block_id.as_str()) {
+            bail!(
+                "stage map contains duplicate lighting cue for script block {}",
+                lighting_cue.script_block_id
+            )
+        }
+    }
+
     Ok(())
 }
 
@@ -117,12 +153,13 @@ pub fn format_summary(stage_map: &StageMap) -> String {
         .sum::<usize>();
 
     format!(
-        "Stage: {:.1} × {:.1} | Set pieces: {} | Blocking cues: {} | Actor positions: {}",
+        "Stage: {:.1} × {:.1} | Set pieces: {} | Blocking cues: {} | Actor positions: {} | Lighting cues: {}",
         stage_map.bounds.width,
         stage_map.bounds.height,
         stage_map.set_pieces.len(),
         stage_map.blocking_cues.len(),
-        actor_position_count
+        actor_position_count,
+        stage_map.lighting_cues.len()
     )
 }
 
@@ -137,6 +174,14 @@ fn validate_nonempty(value: &str, description: &str) -> Result<()> {
 fn validate_positive_finite(value: f32, description: &str) -> Result<()> {
     if !value.is_finite() || value <= 0.0 {
         bail!("{description} must be a positive finite number")
+    }
+
+    Ok(())
+}
+
+fn validate_unit_interval(value: f32, description: &str) -> Result<()> {
+    if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+        bail!("{description} must be a finite number from 0.0 through 1.0")
     }
 
     Ok(())
@@ -184,6 +229,38 @@ pub fn blocking_cue_for_script_block<'a>(
         .blocking_cues
         .iter()
         .find(|cue| cue.script_block_id == script_block_id)
+}
+
+pub fn lighting_cue_for_script_block<'a>(
+    stage_map: &'a StageMap,
+    script_block_id: &str,
+) -> Option<&'a LightingCue> {
+    stage_map
+        .lighting_cues
+        .iter()
+        .find(|cue| cue.script_block_id == script_block_id)
+}
+
+pub fn format_active_lighting_cue(
+    stage_map: &StageMap,
+    active_script_block_id: Option<&str>,
+) -> String {
+    let Some(script_block_id) = active_script_block_id else {
+        return "Lighting: no active script block".to_owned();
+    };
+
+    let Some(lighting_cue) = lighting_cue_for_script_block(stage_map, script_block_id) else {
+        return "Lighting: none configured for active cue".to_owned();
+    };
+
+    format!(
+        "Lighting: {} | RGB({}, {}, {}) | {:.0}%",
+        lighting_cue.label,
+        lighting_cue.color.red,
+        lighting_cue.color.green,
+        lighting_cue.color.blue,
+        lighting_cue.intensity * 100.0
+    )
 }
 
 pub fn render_ascii_grid(stage_map: &StageMap, active_script_block_id: Option<&str>) -> String {
@@ -283,6 +360,16 @@ mod tests {
                     y: 14.0,
                 }],
             }],
+            lighting_cues: vec![LightingCue {
+                script_block_id: "line-elena-timeline".to_owned(),
+                label: "Warm Amber".to_owned(),
+                color: RgbColor {
+                    red: 232,
+                    green: 155,
+                    blue: 72,
+                },
+                intensity: 0.65,
+            }],
         }
     }
 
@@ -293,6 +380,16 @@ mod tests {
         validate(&stage_map).expect("stage map should validate");
 
         assert!(format_summary(&stage_map).contains("Blocking cues: 1"));
+        assert!(format_summary(&stage_map).contains("Lighting cues: 1"));
+
+        let lighting_cue = lighting_cue_for_script_block(&stage_map, "line-elena-timeline")
+            .expect("matching lighting cue should resolve");
+
+        assert_eq!(lighting_cue.label, "Warm Amber");
+        assert!(
+            format_active_lighting_cue(&stage_map, Some("line-elena-timeline"))
+                .contains("RGB(232, 155, 72)")
+        );
     }
 
     #[test]
@@ -315,5 +412,33 @@ mod tests {
         let error = validate(&stage_map).expect_err("duplicate cue must fail");
 
         assert!(error.to_string().contains("duplicate blocking cue"));
+    }
+    #[test]
+    fn rejects_duplicate_lighting_cue_ids() {
+        let mut stage_map = valid_stage_map();
+        stage_map
+            .lighting_cues
+            .push(stage_map.lighting_cues[0].clone());
+
+        let error = validate(&stage_map).expect_err("duplicate lighting cue must fail");
+
+        assert!(error.to_string().contains("duplicate lighting cue"));
+    }
+
+    #[test]
+    fn rejects_invalid_lighting_cue_data() {
+        let mut stage_map = valid_stage_map();
+        stage_map.lighting_cues[0].label.clear();
+
+        let error = validate(&stage_map).expect_err("empty lighting label must fail");
+
+        assert!(error.to_string().contains("lighting cue label"));
+
+        stage_map.lighting_cues[0].label = "Restored Label".to_owned();
+        stage_map.lighting_cues[0].intensity = 1.1;
+
+        let error = validate(&stage_map).expect_err("out-of-range intensity must fail");
+
+        assert!(error.to_string().contains("lighting cue intensity"));
     }
 }

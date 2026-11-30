@@ -756,7 +756,7 @@ impl eframe::App for StudioApp {
 
             if let Some(stage_map) = stage_map {
                 ui.separator();
-                ui.heading("2D Stage Map / Active Blocking");
+                ui.heading("2D Stage Map / Blocking + Lighting");
 
                 if let Some(move_request) = render_stage_canvas(
                     ui,
@@ -1089,6 +1089,32 @@ fn render_stage_canvas(
         );
     }
 
+    if let Some(lighting_cue) = active_block_id.and_then(|script_block_id| {
+        stage::lighting_cue_for_script_block(stage_map, script_block_id)
+    }) {
+        let overlay_alpha = (lighting_cue.intensity.clamp(0.0, 1.0) * 180.0).round() as u8;
+        let overlay_color = egui::Color32::from_rgba_unmultiplied(
+            lighting_cue.color.red,
+            lighting_cue.color.green,
+            lighting_cue.color.blue,
+            overlay_alpha,
+        );
+
+        painter.rect_filled(stage_rect, 0.0, overlay_color);
+
+        painter.text(
+            stage_rect.right_bottom() - egui::vec2(6.0, 6.0),
+            egui::Align2::RIGHT_BOTTOM,
+            format!(
+                "LIGHTING: {} {:.0}%",
+                lighting_cue.label,
+                lighting_cue.intensity * 100.0
+            ),
+            egui::FontId::proportional(11.0),
+            egui::Color32::WHITE,
+        );
+    }
+
     let active_cue = active_block_id.and_then(|script_block_id| {
         stage::blocking_cue_for_script_block(stage_map, script_block_id)
     });
@@ -1177,10 +1203,12 @@ fn render_stage_canvas(
 
     let active_label = active_block_id.unwrap_or("none");
     let selected_label = selected_block_id.unwrap_or("none");
+    let lighting_label = stage::format_active_lighting_cue(stage_map, active_block_id);
 
     ui.label(format!(
         "Active playback block: {active_label} | Selected reader block: {selected_label}"
     ));
+    ui.label(lighting_label);
 
     ui.weak(
         "Drag active-cue actor dots to reposition them. Changes are held in memory until saved.",

@@ -839,11 +839,16 @@ fn render(
     {
         Some(stage_map) => {
             let cue_label = active_stage_block_id.unwrap_or("no active script block");
+            let lighting_readout =
+                stage::format_active_lighting_cue(stage_map, active_stage_block_id);
+
             format!(
                 "{}
 Active cue: {cue_label}
+{}
 {}",
                 stage::format_summary(stage_map),
+                lighting_readout,
                 stage::render_ascii_grid(stage_map, active_stage_block_id)
             )
         }
@@ -854,7 +859,7 @@ Active cue: {cue_label}
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(" 2D Stage Map / Active Blocking "),
+                .title(" 2D Stage Map / Blocking + Lighting "),
         )
         .wrap(Wrap { trim: true });
 
