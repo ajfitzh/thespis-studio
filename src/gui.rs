@@ -2,7 +2,7 @@
 use crate::audio_bridge::AudioBridge;
 
 use crate::{
-    cue_readout::CueReadoutMode,
+    cue_readout::{self, CueReadoutMode},
     musicxml::{self, ScoreDocument},
     script::{self, BlockVisibility, PlaybackLink, RehearsalVisibility, ScriptDocument},
     timeline::{self, ScoreTimeline},
@@ -282,7 +282,13 @@ impl StudioApp {
         }
     }
 
-    fn jump_to_link(&mut self, block_id: &str, link: &PlaybackLink, cue_audio_path: Option<&Path>) {
+    fn jump_to_link(
+        &mut self,
+        block_id: &str,
+        link: &PlaybackLink,
+        cue_audio_path: Option<&Path>,
+        cue_text: &str,
+    ) {
         #[cfg(not(feature = "audio"))]
         let _ = cue_audio_path;
 
@@ -304,6 +310,18 @@ impl StudioApp {
             (self.audio_bridge.as_mut(), cue_audio_path)
         {
             audio_bridge.trigger_cue_asset(cue_audio_path);
+        }
+
+        if self.cue_readout_mode == CueReadoutMode::SystemTtsHook && cue_audio_path.is_none() {
+            match cue_readout::speak_nonblocking(cue_text) {
+                Ok(message) => {
+                    self.transport_status = format!("{} {message}", self.transport_status);
+                }
+                Err(error) => {
+                    self.transport_status =
+                        format!("{} System TTS unavailable: {error}", self.transport_status);
+                }
+            }
         }
 
         self.transport_status = format!("Jump to Line: {block_id}. {}", self.transport_status);
@@ -644,6 +662,7 @@ impl eframe::App for StudioApp {
                                     &block.id,
                                     &block.playback_link,
                                     block.cue_audio_path.as_deref(),
+                                    &block.text,
                                 );
                             }
 

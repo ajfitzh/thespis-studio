@@ -2,7 +2,7 @@
 use crate::audio_bridge::AudioBridge;
 
 use crate::{
-    cue_readout::CueReadoutMode,
+    cue_readout::{self, CueReadoutMode},
     musicxml::ScoreDocument,
     script::{self, BlockVisibility, PlaybackLink, RehearsalVisibility, ScriptDocument},
     timeline::{self, ScoreTimeline},
@@ -323,6 +323,13 @@ pub fn run(
                         reader.selected_index,
                         &mut reader.status,
                     );
+
+                    trigger_selected_system_tts(
+                        script_document,
+                        reader.cue_readout_mode,
+                        reader.selected_index,
+                        &mut reader.status,
+                    );
                 }
                 KeyCode::Char('l') => toggle_selected_vamp_loop(
                     script_document,
@@ -404,6 +411,38 @@ fn jump_to_selected(
     };
 
     *status = apply_jump_link(transport, &block.playback_link, &block.id);
+}
+
+fn trigger_selected_system_tts(
+    script_document: Option<&ScriptDocument>,
+    cue_readout_mode: CueReadoutMode,
+    selected_index: usize,
+    status: &mut String,
+) {
+    if cue_readout_mode != CueReadoutMode::SystemTtsHook {
+        return;
+    }
+
+    let Some(script_document) = script_document else {
+        return;
+    };
+
+    let Some(block) = script_document.blocks.get(selected_index) else {
+        return;
+    };
+
+    if script::configured_cue_audio_path(block).is_some() {
+        return;
+    }
+
+    match cue_readout::speak_nonblocking(&block.text) {
+        Ok(message) => {
+            *status = format!("{} {message}", *status);
+        }
+        Err(error) => {
+            *status = format!("{} System TTS unavailable: {error}", *status);
+        }
+    }
 }
 
 #[cfg(feature = "audio")]
