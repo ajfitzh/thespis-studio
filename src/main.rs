@@ -58,6 +58,13 @@ struct CliOptions {
     play_wav_path: Option<PathBuf>,
     edit_block_text: Option<(String, String)>,
     save_script: bool,
+    nommer_import: Option<NommerImportOptions>,
+}
+
+#[derive(Debug)]
+struct NommerImportOptions {
+    handoff_dir: PathBuf,
+    output_dir: PathBuf,
 }
 
 fn main() -> Result<()> {
@@ -67,6 +74,10 @@ fn main() -> Result<()> {
         .init();
 
     let options = parse_cli()?;
+
+    if let Some(nommer_import_options) = options.nommer_import.as_ref() {
+        return run_nommer_import(nommer_import_options);
+    }
 
     if options.mode == LaunchMode::Help {
         print_help();
@@ -383,7 +394,16 @@ fn import_score(path: &PathBuf) -> Result<ImportedScore> {
 }
 
 fn parse_cli() -> Result<CliOptions> {
-    let mut args = std::env::args().skip(1);
+    parse_cli_from(std::env::args().skip(1))
+}
+
+fn parse_cli_from(arguments: impl IntoIterator<Item = String>) -> Result<CliOptions> {
+    let mut args = arguments.into_iter().peekable();
+
+    if matches!(args.peek().map(String::as_str), Some("import-nommer")) {
+        args.next();
+        return parse_import_nommer_cli(args);
+    }
     let mut mode = LaunchMode::Default;
     let mut project_path = None;
     let mut session_state_path = None;
@@ -395,6 +415,7 @@ fn parse_cli() -> Result<CliOptions> {
     let mut play_wav_path = None;
     let mut edit_block_text = None;
     let mut save_script = false;
+    let nommer_import = None;
 
     while let Some(argument) = args.next() {
         match argument.as_str() {
@@ -523,7 +544,104 @@ fn parse_cli() -> Result<CliOptions> {
         play_wav_path,
         edit_block_text,
         save_script,
+        nommer_import,
     })
+}
+
+fn parse_import_nommer_cli(mut args: impl Iterator<Item = String>) -> Result<CliOptions> {
+    let mut handoff_dir = None;
+    let mut output_dir = None;
+
+    while let Some(argument) = args.next() {
+        match argument.as_str() {
+            "--handoff-dir" => {
+                let path = args
+                    .next()
+                    .context("missing handoff directory after --handoff-dir")?;
+
+                if handoff_dir.replace(PathBuf::from(path)).is_some() {
+                    bail!("--handoff-dir may be provided only once");
+                }
+            }
+            "--out" => {
+                let path = args
+                    .next()
+                    .context("missing output directory after --out")?;
+
+                if output_dir.replace(PathBuf::from(path)).is_some() {
+                    bail!("--out may be provided only once");
+                }
+            }
+            "--help" | "-h" => {
+                return Ok(CliOptions {
+                    mode: LaunchMode::Help,
+                    project_path: None,
+                    session_state_path: None,
+                    write_session_path: None,
+                    open_path: None,
+                    script_path: None,
+                    soundfont_path: None,
+                    render_wav_path: None,
+                    play_wav_path: None,
+                    edit_block_text: None,
+                    save_script: false,
+                    nommer_import: None,
+                });
+            }
+            _ => {
+                bail!(
+                    "unknown import-nommer argument: {argument}
+                     Run `thespis-studio --help` for usage."
+                )
+            }
+        }
+    }
+
+    let handoff_dir = handoff_dir.context("import-nommer requires --handoff-dir <DIRECTORY>")?;
+    let output_dir = output_dir.context("import-nommer requires --out <DIRECTORY>")?;
+
+    Ok(CliOptions {
+        mode: LaunchMode::Default,
+        project_path: None,
+        session_state_path: None,
+        write_session_path: None,
+        open_path: None,
+        script_path: None,
+        soundfont_path: None,
+        render_wav_path: None,
+        play_wav_path: None,
+        edit_block_text: None,
+        save_script: false,
+        nommer_import: Some(NommerImportOptions {
+            handoff_dir,
+            output_dir,
+        }),
+    })
+}
+
+fn run_nommer_import(options: &NommerImportOptions) -> Result<()> {
+    let generation =
+        nommer_import::generate_page_scoped_output(&options.handoff_dir, &options.output_dir)?;
+
+    println!(
+        "Generated verified Nommer import output at {}.",
+        generation.output_dir.display()
+    );
+    println!(
+        "Generated {} page-scoped rehearsal project(s).",
+        generation.projects.len()
+    );
+
+    for project in generation.projects {
+        println!(
+            "- {} (source page {}): {}",
+            project.candidate_id,
+            project.source_pdf_page,
+            project.project_path.display()
+        );
+    }
+
+    Ok(())
 }
 
 fn set_launch_mode(current: &mut LaunchMode, requested: LaunchMode) -> Result<()> {
@@ -660,6 +778,7 @@ Thespis Studio
 
 USAGE:
     thespis-studio [OPTION] [--open <PATH>] [--script <PATH>]
+    thespis-studio import-nommer --handoff-dir <DIRECTORY> --out <DIRECTORY>
 
 OPTIONS:
     --project <PATH>       Launch from a rehearsal-project .json configuration.
@@ -685,13 +804,66 @@ EXAMPLES:
         --render-wav .validation/timeline.wav
     thespis-studio --tui --open fixtures/timeline.musicxml --script fixtures/rehearsal-script.json
     thespis-studio --gui --open fixtures/timeline.musicxml --script fixtures/rehearsal-script.json
+    thespis-studio import-nommer --handoff-dir ../nommer-handoffs/fiddler/fiddler-20261130T144842 \
+        --out projects/fiddler/
 
 CURRENT IMPLEMENTATION:
     MusicXML metadata, compressed MXL, script JSON, and score-partwise event timelines are supported.
+    Verified Nommer handoffs can generate page-scoped projects with copied MXL assets and provenance sidecars.
     Timeline extraction supports notes, rests, chords, durations, divisions, tempo, backup, and forward.
     Score-timewise metadata imports remain supported, but score-timewise event-timeline extraction is deferred.
     Playback transport, Follow Playback, Jump to Line, loop vamp, rehearsal filters,
     and spoken cue readout are planned for subsequent milestones.
 "
     );
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::*;
+
+    #[test]
+    fn parses_import_nommer_command_with_required_paths() {
+        let options = parse_cli_from(
+            [
+                "import-nommer",
+                "--handoff-dir",
+                "../nommer-handoffs/fiddler/fiddler-20261130T144842",
+                "--out",
+                "projects/fiddler/",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        )
+        .expect("Nommer import command should parse");
+
+        let import = options
+            .nommer_import
+            .expect("Nommer import options should be present");
+
+        assert_eq!(
+            import.handoff_dir,
+            PathBuf::from("../nommer-handoffs/fiddler/fiddler-20261130T144842")
+        );
+        assert_eq!(import.output_dir, PathBuf::from("projects/fiddler/"));
+        assert_eq!(options.mode, LaunchMode::Default);
+        assert!(options.project_path.is_none());
+        assert!(options.script_path.is_none());
+    }
+
+    #[test]
+    fn rejects_import_nommer_command_without_output_directory() {
+        let error = parse_cli_from(
+            [
+                "import-nommer",
+                "--handoff-dir",
+                "../nommer-handoffs/fiddler",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        )
+        .expect_err("Nommer import command without --out should fail");
+
+        assert!(error.to_string().contains("requires --out"));
+    }
 }
