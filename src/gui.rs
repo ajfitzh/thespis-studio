@@ -203,6 +203,72 @@ impl StudioApp {
         }
     }
 
+    fn update_lighting_cue(&mut self, lighting_cue: stage::LightingCue) {
+        if lighting_cue.label.trim().is_empty() {
+            self.transport_status = "Lighting cue label must not be empty.".to_owned();
+            return;
+        }
+
+        let script_block_id = lighting_cue.script_block_id.clone();
+
+        let Some(script_document) = self.script_document.as_mut() else {
+            self.transport_status =
+                "No rehearsal script is loaded for lighting editing.".to_owned();
+            return;
+        };
+
+        let Some(stage_map) = script_document.runtime_stage_map.as_mut() else {
+            self.transport_status =
+                "No stage map is attached to the active rehearsal project.".to_owned();
+            return;
+        };
+
+        if let Some(existing_cue) = stage_map
+            .lighting_cues
+            .iter_mut()
+            .find(|cue| cue.script_block_id == script_block_id)
+        {
+            *existing_cue = lighting_cue;
+        } else {
+            stage_map.lighting_cues.push(lighting_cue);
+        }
+
+        self.stage_dirty = true;
+        self.transport_status = format!(
+            "Updated lighting cue for script block {script_block_id}. Stage map is unsaved."
+        );
+    }
+
+    fn remove_lighting_cue(&mut self, script_block_id: &str) {
+        let Some(script_document) = self.script_document.as_mut() else {
+            self.transport_status =
+                "No rehearsal script is loaded for lighting editing.".to_owned();
+            return;
+        };
+
+        let Some(stage_map) = script_document.runtime_stage_map.as_mut() else {
+            self.transport_status =
+                "No stage map is attached to the active rehearsal project.".to_owned();
+            return;
+        };
+
+        let original_count = stage_map.lighting_cues.len();
+        stage_map
+            .lighting_cues
+            .retain(|cue| cue.script_block_id != script_block_id);
+
+        if stage_map.lighting_cues.len() == original_count {
+            self.transport_status =
+                format!("No lighting cue exists for script block {script_block_id}.");
+            return;
+        }
+
+        self.stage_dirty = true;
+        self.transport_status = format!(
+            "Removed lighting cue for script block {script_block_id}. Stage map is unsaved."
+        );
+    }
+
     fn apply_actor_move(&mut self, move_request: ActorMoveRequest) {
         let Some(script_document) = self.script_document.as_mut() else {
             self.transport_status = "No rehearsal script is loaded for stage editing.".to_owned();
@@ -766,6 +832,126 @@ impl eframe::App for StudioApp {
                     self.selected_stage_actor.as_deref(),
                 ) {
                     self.apply_actor_move(move_request);
+                }
+
+                ui.separator();
+                ui.heading("Lighting Cue Inspector");
+
+                let lighting_target_block_id = self
+                    .selected_block_id
+                    .clone()
+                    .or_else(|| active_block_id.clone());
+
+                if let Some(lighting_target_block_id) = lighting_target_block_id {
+                    ui.label(format!(
+                        "Editing lighting for script block: {lighting_target_block_id}"
+                    ));
+
+                    let existing_lighting_cue =
+                        stage::lighting_cue_for_script_block(&stage_map, &lighting_target_block_id)
+                            .cloned();
+
+                    match existing_lighting_cue {
+                        Some(mut lighting_cue) => {
+                            let mut changed = false;
+                            let mut remove_requested = false;
+
+                            ui.group(|ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label("Label:");
+                                    changed |= ui
+                                        .text_edit_singleline(&mut lighting_cue.label)
+                                        .changed();
+                                });
+
+                                ui.horizontal(|ui| {
+                                    changed |= ui
+                                        .add(
+                                            egui::Slider::new(
+                                                &mut lighting_cue.color.red,
+                                                0..=255,
+                                            )
+                                            .text("Red"),
+                                        )
+                                        .changed();
+
+                                    changed |= ui
+                                        .add(
+                                            egui::Slider::new(
+                                                &mut lighting_cue.color.green,
+                                                0..=255,
+                                            )
+                                            .text("Green"),
+                                        )
+                                        .changed();
+
+                                    changed |= ui
+                                        .add(
+                                            egui::Slider::new(
+                                                &mut lighting_cue.color.blue,
+                                                0..=255,
+                                            )
+                                            .text("Blue"),
+                                        )
+                                        .changed();
+                                });
+
+                                ui.horizontal(|ui| {
+                                    changed |= ui
+                                        .add(
+                                            egui::Slider::new(
+                                                &mut lighting_cue.intensity,
+                                                0.0..=1.0,
+                                            )
+                                            .step_by(0.01)
+                                            .text("Intensity"),
+                                        )
+                                        .changed();
+
+                                    ui.label(format!("{:.0}%", lighting_cue.intensity * 100.0));
+
+                                    ui.colored_label(
+                                        egui::Color32::from_rgb(
+                                            lighting_cue.color.red,
+                                            lighting_cue.color.green,
+                                            lighting_cue.color.blue,
+                                        ),
+                                        "■■■",
+                                    );
+                                });
+
+                                remove_requested = ui.button("Remove Lighting Cue").clicked();
+                            });
+
+                            if remove_requested {
+                                self.remove_lighting_cue(&lighting_target_block_id);
+                            } else if changed {
+                                self.update_lighting_cue(lighting_cue);
+                            }
+                        }
+                        None => {
+                            ui.weak(
+                                "No lighting cue exists for this block. Add one to create a persistent wash.",
+                            );
+
+                            if ui.button("Add Lighting Cue").clicked() {
+                                self.update_lighting_cue(stage::LightingCue {
+                                    script_block_id: lighting_target_block_id,
+                                    label: "New Wash".to_owned(),
+                                    color: stage::RgbColor {
+                                        red: 255,
+                                        green: 255,
+                                        blue: 255,
+                                    },
+                                    intensity: 0.50,
+                                });
+                            }
+                        }
+                    }
+                } else {
+                    ui.weak(
+                        "Select a script block or start playback to inspect and edit its lighting cue.",
+                    );
                 }
 
                 if self.stage_dirty {
