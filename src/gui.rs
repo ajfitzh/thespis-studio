@@ -203,6 +203,32 @@ impl StudioApp {
         }
     }
 
+    fn export_visualizer_snapshot(&mut self, active_script_block_id: Option<&str>) {
+        let Some(stage_map) = self
+            .script_document
+            .as_ref()
+            .and_then(|script_document| script_document.runtime_stage_map.clone())
+        else {
+            self.transport_status =
+                "No stage map is attached to the active rehearsal project.".to_owned();
+            return;
+        };
+
+        match stage::save_visualizer_snapshot(
+            &stage_map,
+            active_script_block_id,
+            ".thespis/visualizer-state.json",
+        ) {
+            Ok(()) => {
+                self.transport_status =
+                    "Exported visualizer snapshot to .thespis/visualizer-state.json.".to_owned();
+            }
+            Err(error) => {
+                self.transport_status = format!("Unable to export visualizer snapshot: {error}");
+            }
+        }
+    }
+
     fn update_lighting_cue(&mut self, lighting_cue: stage::LightingCue) {
         if lighting_cue.label.trim().is_empty() {
             self.transport_status = "Lighting cue label must not be empty.".to_owned();
@@ -953,6 +979,14 @@ impl eframe::App for StudioApp {
                         "Select a script block or start playback to inspect and edit its lighting cue.",
                     );
                 }
+
+                ui.horizontal(|ui| {
+                    if ui.button("Export Visualizer Snapshot").clicked() {
+                        self.export_visualizer_snapshot(active_block_id.as_deref());
+                    }
+
+                    ui.weak("Writes a portable static state file; it does not control external systems.");
+                });
 
                 if self.stage_dirty {
                     ui.horizontal(|ui| {

@@ -1,8 +1,8 @@
 //! Portable 2D overhead stage-map and cue-linked blocking data.
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::{collections::HashSet, fs, path::Path};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StageMap {
@@ -55,6 +55,17 @@ pub struct RgbColor {
     pub red: u8,
     pub green: u8,
     pub blue: u8,
+}
+
+pub const VISUALIZER_SNAPSHOT_SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VisualizerSnapshot {
+    pub schema_version: u32,
+    pub active_script_block_id: Option<String>,
+    pub stage_map: StageMap,
+    pub active_blocking_cue: Option<BlockingCue>,
+    pub active_lighting_cue: Option<LightingCue>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -263,6 +274,67 @@ pub fn format_active_lighting_cue(
     )
 }
 
+pub fn visualizer_snapshot(
+    stage_map: &StageMap,
+    active_script_block_id: Option<&str>,
+) -> VisualizerSnapshot {
+    VisualizerSnapshot {
+        schema_version: VISUALIZER_SNAPSHOT_SCHEMA_VERSION,
+        active_script_block_id: active_script_block_id.map(str::to_owned),
+        stage_map: stage_map.clone(),
+        active_blocking_cue: active_script_block_id
+            .and_then(|script_block_id| blocking_cue_for_script_block(stage_map, script_block_id))
+            .cloned(),
+        active_lighting_cue: active_script_block_id
+            .and_then(|script_block_id| lighting_cue_for_script_block(stage_map, script_block_id))
+            .cloned(),
+    }
+}
+
+pub fn save_visualizer_snapshot(
+    stage_map: &StageMap,
+    active_script_block_id: Option<&str>,
+    destination: impl AsRef<Path>,
+) -> Result<()> {
+    validate(stage_map)?;
+
+    let destination = destination.as_ref();
+    let parent = destination.parent().unwrap_or_else(|| Path::new("."));
+
+    fs::create_dir_all(parent).with_context(|| {
+        format!(
+            "could not create visualizer snapshot directory {}",
+            parent.display()
+        )
+    })?;
+
+    let file_name = destination
+        .file_name()
+        .and_then(|file_name| file_name.to_str())
+        .context("visualizer snapshot destination has no usable file name")?;
+
+    let temporary_path = parent.join(format!(".{file_name}.thespis-tmp"));
+    let snapshot = visualizer_snapshot(stage_map, active_script_block_id);
+    let serialized = serde_json::to_string_pretty(&snapshot)
+        .context("could not serialize visualizer snapshot")?;
+
+    fs::write(&temporary_path, format!("{serialized}\n")).with_context(|| {
+        format!(
+            "could not write temporary visualizer snapshot {}",
+            temporary_path.display()
+        )
+    })?;
+
+    fs::rename(&temporary_path, destination).with_context(|| {
+        format!(
+            "could not replace visualizer snapshot {} with temporary output",
+            destination.display()
+        )
+    })?;
+
+    Ok(())
+}
+
 pub fn render_ascii_grid(stage_map: &StageMap, active_script_block_id: Option<&str>) -> String {
     const COLUMNS: usize = 32;
     const ROWS: usize = 12;
@@ -440,5 +512,62 @@ mod tests {
         let error = validate(&stage_map).expect_err("out-of-range intensity must fail");
 
         assert!(error.to_string().contains("lighting cue intensity"));
+    }
+    #[test]
+    fn builds_visualizer_snapshot_for_active_script_block() {
+        let stage_map = valid_stage_map();
+
+        let snapshot = visualizer_snapshot(&stage_map, Some("line-elena-timeline"));
+
+        assert_eq!(snapshot.schema_version, VISUALIZER_SNAPSHOT_SCHEMA_VERSION);
+        assert_eq!(
+            snapshot.active_script_block_id.as_deref(),
+            Some("line-elena-timeline")
+        );
+        assert_eq!(
+            snapshot
+                .active_blocking_cue
+                .as_ref()
+                .expect("active blocking cue should resolve")
+                .actor_positions
+                .len(),
+            1
+        );
+        assert_eq!(
+            snapshot
+                .active_lighting_cue
+                .as_ref()
+                .expect("active lighting cue should resolve")
+                .label,
+            "Warm Amber"
+        );
+    }
+
+    #[test]
+    fn saves_visualizer_snapshot_as_json() {
+        let stage_map = valid_stage_map();
+        let destination = std::env::temp_dir().join(format!(
+            "thespis-visualizer-snapshot-{}-{}.json",
+            std::process::id(),
+            std::thread::current().name().unwrap_or("test")
+        ));
+
+        save_visualizer_snapshot(&stage_map, Some("line-elena-timeline"), &destination)
+            .expect("snapshot should save");
+
+        let serialized =
+            std::fs::read_to_string(&destination).expect("saved snapshot should be readable");
+        let snapshot: VisualizerSnapshot =
+            serde_json::from_str(&serialized).expect("saved snapshot should be valid JSON");
+
+        assert_eq!(
+            snapshot
+                .active_lighting_cue
+                .as_ref()
+                .map(|cue| cue.label.as_str()),
+            Some("Warm Amber")
+        );
+
+        let _ = std::fs::remove_file(destination);
     }
 }
