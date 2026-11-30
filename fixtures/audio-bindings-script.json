@@ -1,0 +1,28 @@
+{
+  "title": "Audio Binding Demonstration",
+  "characters": [
+    "ELENA"
+  ],
+  "backing_audio_path": "assets/audio/demo-backing.wav",
+  "blocks": [
+    {
+      "id": "cue-open",
+      "kind": "music_cue",
+      "text": "Begin opening cue.",
+      "cue_audio_path": "assets/audio/cue-open.wav",
+      "playback_link": {
+        "audio_timestamp_ms": 0
+      }
+    },
+    {
+      "id": "line-elena-audio",
+      "kind": "dialogue",
+      "character": "ELENA",
+      "text": "The road is open.",
+      "cue_audio_path": "assets/audio/line-elena-audio.wav",
+      "playback_link": {
+        "audio_timestamp_ms": 1500
+      }
+    }
+  ]
+}

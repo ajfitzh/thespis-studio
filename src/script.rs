@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeSet, HashSet},
     fs,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -12,6 +12,9 @@ pub struct ScriptDocument {
 
     #[serde(default)]
     pub characters: Vec<String>,
+
+    #[serde(default)]
+    pub backing_audio_path: Option<PathBuf>,
 
     pub blocks: Vec<ScriptBlock>,
 
@@ -29,6 +32,9 @@ pub struct ScriptBlock {
 
     #[serde(default)]
     pub text: String,
+
+    #[serde(default)]
+    pub cue_audio_path: Option<PathBuf>,
 
     #[serde(default)]
     pub playback_link: PlaybackLink,
@@ -135,6 +141,10 @@ pub fn validate_script(script: &ScriptDocument) -> Result<()> {
         }
     }
 
+    if let Some(backing_audio_path) = &script.backing_audio_path {
+        validate_asset_path(backing_audio_path, "backing_audio_path")?;
+    }
+
     let mut block_ids = HashSet::new();
 
     for block in &script.blocks {
@@ -156,6 +166,13 @@ pub fn validate_script(script: &ScriptDocument) -> Result<()> {
             if character.trim().is_empty() {
                 bail!("script block {block_id} has an empty character name")
             }
+        }
+
+        if let Some(cue_audio_path) = &block.cue_audio_path {
+            validate_asset_path(
+                cue_audio_path,
+                &format!("script block {block_id} cue_audio_path"),
+            )?;
         }
 
         if let Some(music_ref) = &block.playback_link.music_ref {
@@ -185,12 +202,17 @@ pub fn format_script_summary(script: &ScriptDocument) -> String {
         .filter(|block| block.kind.is_inline_music_or_cue())
         .count();
 
+    let backing_audio = configured_backing_audio_path(script)
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| "none configured".to_owned());
+
     format!(
-        "Script: {}\nBlocks: {}\nCharacters: {}\nInline music/cue blocks: {}\nSource: {}",
+        "Script: {}\nBlocks: {}\nCharacters: {}\nInline music/cue blocks: {}\nBacking audio: {}\nSource: {}",
         script.title,
         script.blocks.len(),
         unique_characters.len(),
         cue_count,
+        backing_audio,
         source
     )
 }
@@ -219,24 +241,23 @@ pub fn format_inline_block(block: &ScriptBlock) -> String {
         .map(|character| format!("{character}: "))
         .unwrap_or_default();
 
-    let timing = format_playback_link(&block.playback_link);
+    let mut segments = vec![format!(
+        "[{}] {}{}",
+        block.kind.label(),
+        character_prefix,
+        block.text
+    )];
 
-    if timing.is_empty() {
-        format!(
-            "[{}] {}{}",
-            block.kind.label(),
-            character_prefix,
-            block.text
-        )
-    } else {
-        format!(
-            "[{}] {}{} | {}",
-            block.kind.label(),
-            character_prefix,
-            block.text,
-            timing
-        )
+    let timing = format_playback_link(&block.playback_link);
+    if !timing.is_empty() {
+        segments.push(timing);
     }
+
+    if let Some(cue_audio_path) = configured_cue_audio_path(block) {
+        segments.push(format!("Cue audio: {}", cue_audio_path.display()));
+    }
+
+    segments.join(" | ")
 }
 
 pub fn format_playback_link(link: &PlaybackLink) -> String {
@@ -482,6 +503,30 @@ pub fn block_visibility(
     }
 }
 
+pub fn configured_backing_audio_path(script_document: &ScriptDocument) -> Option<&Path> {
+    script_document.backing_audio_path.as_deref()
+}
+
+pub fn configured_cue_audio_path(block: &ScriptBlock) -> Option<&Path> {
+    block.cue_audio_path.as_deref()
+}
+
+fn validate_asset_path(path: &Path, description: &str) -> Result<()> {
+    if path.as_os_str().is_empty() {
+        bail!("{description} must not be empty")
+    }
+
+    if !path.is_absolute()
+        && path
+            .components()
+            .any(|component| matches!(component, Component::ParentDir))
+    {
+        bail!("{description} must not contain parent-directory traversal")
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -661,5 +706,34 @@ mod tests {
             available_characters(&script_document),
             vec!["ELENA".to_owned(), "MARCUS".to_owned()]
         );
+    }
+    #[test]
+    fn imports_audio_asset_bindings() {
+        let script_document = import_file("fixtures/audio-bindings-script.json")
+            .expect("audio-binding script should import");
+
+        assert_eq!(
+            configured_backing_audio_path(&script_document),
+            Some(Path::new("assets/audio/demo-backing.wav"))
+        );
+
+        let cue = script_document
+            .blocks
+            .iter()
+            .find(|block| block.id == "cue-open")
+            .expect("fixture should include cue-open");
+
+        assert_eq!(
+            configured_cue_audio_path(cue),
+            Some(Path::new("assets/audio/cue-open.wav"))
+        );
+    }
+
+    #[test]
+    fn rejects_parent_directory_asset_traversal() {
+        let error = import_file("fixtures/invalid-asset-script.json")
+            .expect_err("parent-directory asset path should fail validation");
+
+        assert!(error.to_string().contains("parent-directory traversal"));
     }
 }

@@ -1,0 +1,11 @@
+{
+  "title": "Invalid Asset Path",
+  "backing_audio_path": "../outside-project.wav",
+  "blocks": [
+    {
+      "id": "bad-cue",
+      "kind": "music_cue",
+      "text": "This path must be rejected."
+    }
+  ]
+}
