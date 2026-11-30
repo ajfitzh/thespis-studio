@@ -7,6 +7,7 @@ use crate::{
     project::ReaderPreferences,
     script::{self, BlockVisibility, PlaybackLink, RehearsalVisibility, ScriptDocument},
     session,
+    stage::{self, StageMap},
     timeline::{self, ScoreTimeline},
     transport::{PlaybackState, Transport, TransportCommand},
 };
@@ -647,6 +648,22 @@ impl eframe::App for StudioApp {
                 ui.monospace(timeline::format_timeline_summary(timeline));
             }
 
+            if let Some(stage_map) = self
+                .script_document
+                .as_ref()
+                .and_then(|script_document| script_document.runtime_stage_map.as_ref())
+            {
+                ui.separator();
+                ui.heading("2D Stage Map / Active Blocking");
+
+                render_stage_canvas(
+                    ui,
+                    stage_map,
+                    active_block_id.as_deref(),
+                    self.selected_block_id.as_deref(),
+                );
+            }
+
             ui.separator();
             ui.heading("Inline Script Reader");
 
@@ -890,4 +907,140 @@ impl eframe::App for StudioApp {
             ui.monospace(&self.preflight_summary);
         });
     }
+}
+
+fn render_stage_canvas(
+    ui: &mut egui::Ui,
+    stage_map: &StageMap,
+    active_block_id: Option<&str>,
+    selected_block_id: Option<&str>,
+) {
+    let canvas_width = ui.available_width().clamp(360.0, 760.0);
+    let desired_size = egui::vec2(canvas_width, canvas_width * 0.58);
+    let (response, painter) = ui.allocate_painter(desired_size, egui::Sense::hover());
+
+    let stage_rect = response.rect.shrink(12.0);
+    let border_stroke = egui::Stroke::new(2.0_f32, egui::Color32::LIGHT_GRAY);
+
+    painter.rect_filled(stage_rect, 0.0, egui::Color32::from_rgb(24, 30, 38));
+
+    draw_rect_outline(&painter, stage_rect, border_stroke);
+
+    painter.text(
+        stage_rect.left_top() + egui::vec2(6.0, 6.0),
+        egui::Align2::LEFT_TOP,
+        "UPSTAGE",
+        egui::FontId::proportional(12.0),
+        egui::Color32::LIGHT_GRAY,
+    );
+
+    for set_piece in &stage_map.set_pieces {
+        let set_rect = egui::Rect::from_min_max(
+            stage_point_to_screen(stage_map, stage_rect, set_piece.x, set_piece.y),
+            stage_point_to_screen(
+                stage_map,
+                stage_rect,
+                set_piece.x + set_piece.width,
+                set_piece.y + set_piece.height,
+            ),
+        );
+
+        painter.rect_filled(set_rect, 2.0, egui::Color32::from_rgb(80, 78, 62));
+
+        draw_rect_outline(
+            &painter,
+            set_rect,
+            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(205, 195, 145)),
+        );
+
+        painter.text(
+            set_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            &set_piece.name,
+            egui::FontId::proportional(11.0),
+            egui::Color32::WHITE,
+        );
+    }
+
+    let active_cue = active_block_id.and_then(|script_block_id| {
+        stage::blocking_cue_for_script_block(stage_map, script_block_id)
+    });
+
+    if let Some(active_cue) = active_cue {
+        for actor_position in &active_cue.actor_positions {
+            let actor_center =
+                stage_point_to_screen(stage_map, stage_rect, actor_position.x, actor_position.y);
+
+            painter.circle_filled(actor_center, 12.0, egui::Color32::from_rgb(90, 210, 130));
+
+            painter.circle_stroke(
+                actor_center,
+                12.0,
+                egui::Stroke::new(2.0_f32, egui::Color32::WHITE),
+            );
+
+            let actor_label = actor_position
+                .actor
+                .chars()
+                .next()
+                .unwrap_or('?')
+                .to_ascii_uppercase()
+                .to_string();
+
+            painter.text(
+                actor_center,
+                egui::Align2::CENTER_CENTER,
+                actor_label,
+                egui::FontId::proportional(13.0),
+                egui::Color32::BLACK,
+            );
+
+            painter.text(
+                actor_center + egui::vec2(0.0, 18.0),
+                egui::Align2::CENTER_TOP,
+                &actor_position.actor,
+                egui::FontId::proportional(10.0),
+                egui::Color32::LIGHT_GREEN,
+            );
+        }
+    } else {
+        painter.text(
+            stage_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "No blocking positions for the current active script block.",
+            egui::FontId::proportional(13.0),
+            egui::Color32::GRAY,
+        );
+    }
+
+    let active_label = active_block_id.unwrap_or("none");
+    let selected_label = selected_block_id.unwrap_or("none");
+
+    ui.label(format!(
+        "Active playback block: {active_label} | Selected reader block: {selected_label}"
+    ));
+
+    ui.weak("Stage map is read-only in this increment. Drag-and-drop blocking edits arrive next.");
+}
+
+fn stage_point_to_screen(
+    stage_map: &StageMap,
+    stage_rect: egui::Rect,
+    x: f32,
+    y: f32,
+) -> egui::Pos2 {
+    let normalized_x = (x / stage_map.bounds.width).clamp(0.0, 1.0);
+    let normalized_y = (y / stage_map.bounds.height).clamp(0.0, 1.0);
+
+    egui::pos2(
+        stage_rect.left() + normalized_x * stage_rect.width(),
+        stage_rect.top() + normalized_y * stage_rect.height(),
+    )
+}
+
+fn draw_rect_outline(painter: &egui::Painter, rect: egui::Rect, stroke: egui::Stroke) {
+    painter.line_segment([rect.left_top(), rect.right_top()], stroke);
+    painter.line_segment([rect.right_top(), rect.right_bottom()], stroke);
+    painter.line_segment([rect.right_bottom(), rect.left_bottom()], stroke);
+    painter.line_segment([rect.left_bottom(), rect.left_top()], stroke);
 }
