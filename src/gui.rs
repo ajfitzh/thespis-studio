@@ -74,6 +74,8 @@ struct StudioApp {
     editing_block_id: Option<String>,
     editing_text: String,
     script_dirty: bool,
+    selected_stage_actor: Option<String>,
+    stage_dirty: bool,
 }
 
 impl StudioApp {
@@ -146,7 +148,56 @@ impl StudioApp {
             editing_block_id: None,
             editing_text: String::new(),
             script_dirty: false,
+            selected_stage_actor: None,
+            stage_dirty: false,
         }
+    }
+
+    fn apply_actor_move(&mut self, move_request: ActorMoveRequest) {
+        let Some(script_document) = self.script_document.as_mut() else {
+            self.transport_status = "No rehearsal script is loaded for stage editing.".to_owned();
+            return;
+        };
+
+        let Some(stage_map) = script_document.runtime_stage_map.as_mut() else {
+            self.transport_status =
+                "No stage map is attached to the active rehearsal project.".to_owned();
+            return;
+        };
+
+        let Some(blocking_cue) = stage_map
+            .blocking_cues
+            .iter_mut()
+            .find(|cue| cue.script_block_id == move_request.script_block_id)
+        else {
+            self.transport_status = format!(
+                "No blocking cue exists for script block {}.",
+                move_request.script_block_id
+            );
+            return;
+        };
+
+        let Some(actor_position) = blocking_cue
+            .actor_positions
+            .iter_mut()
+            .find(|actor_position| actor_position.actor == move_request.actor)
+        else {
+            self.transport_status = format!(
+                "No actor position exists for {} in cue {}.",
+                move_request.actor, move_request.script_block_id
+            );
+            return;
+        };
+
+        actor_position.x = move_request.x;
+        actor_position.y = move_request.y;
+
+        self.selected_stage_actor = Some(move_request.actor.clone());
+        self.stage_dirty = true;
+        self.transport_status = format!(
+            "Moved {} to stage position ({:.1}, {:.1}). Stage map is unsaved.",
+            move_request.actor, move_request.x, move_request.y
+        );
     }
 
     fn save_local_session(&mut self) {
@@ -648,20 +699,31 @@ impl eframe::App for StudioApp {
                 ui.monospace(timeline::format_timeline_summary(timeline));
             }
 
-            if let Some(stage_map) = self
+            let stage_map = self
                 .script_document
                 .as_ref()
-                .and_then(|script_document| script_document.runtime_stage_map.as_ref())
-            {
+                .and_then(|script_document| script_document.runtime_stage_map.clone());
+
+            if let Some(stage_map) = stage_map {
                 ui.separator();
                 ui.heading("2D Stage Map / Active Blocking");
 
-                render_stage_canvas(
+                if let Some(move_request) = render_stage_canvas(
                     ui,
-                    stage_map,
+                    &stage_map,
                     active_block_id.as_deref(),
                     self.selected_block_id.as_deref(),
-                );
+                    self.selected_stage_actor.as_deref(),
+                ) {
+                    self.apply_actor_move(move_request);
+                }
+
+                if self.stage_dirty {
+                    ui.colored_label(
+                        egui::Color32::YELLOW,
+                        "Stage Map Modified — Unsaved",
+                    );
+                }
             }
 
             ui.separator();
@@ -909,21 +971,30 @@ impl eframe::App for StudioApp {
     }
 }
 
+#[derive(Debug, Clone)]
+struct ActorMoveRequest {
+    script_block_id: String,
+    actor: String,
+    x: f32,
+    y: f32,
+}
+
 fn render_stage_canvas(
     ui: &mut egui::Ui,
     stage_map: &StageMap,
     active_block_id: Option<&str>,
     selected_block_id: Option<&str>,
-) {
+    selected_stage_actor: Option<&str>,
+) -> Option<ActorMoveRequest> {
     let canvas_width = ui.available_width().clamp(360.0, 760.0);
     let desired_size = egui::vec2(canvas_width, canvas_width * 0.58);
     let (response, painter) = ui.allocate_painter(desired_size, egui::Sense::hover());
 
     let stage_rect = response.rect.shrink(12.0);
     let border_stroke = egui::Stroke::new(2.0_f32, egui::Color32::LIGHT_GRAY);
+    let mut move_request = None;
 
     painter.rect_filled(stage_rect, 0.0, egui::Color32::from_rgb(24, 30, 38));
-
     draw_rect_outline(&painter, stage_rect, border_stroke);
 
     painter.text(
@@ -971,7 +1042,15 @@ fn render_stage_canvas(
             let actor_center =
                 stage_point_to_screen(stage_map, stage_rect, actor_position.x, actor_position.y);
 
-            painter.circle_filled(actor_center, 12.0, egui::Color32::from_rgb(90, 210, 130));
+            let is_selected_actor = selected_stage_actor == Some(actor_position.actor.as_str());
+
+            let actor_fill = if is_selected_actor {
+                egui::Color32::YELLOW
+            } else {
+                egui::Color32::from_rgb(90, 210, 130)
+            };
+
+            painter.circle_filled(actor_center, 12.0, actor_fill);
 
             painter.circle_stroke(
                 actor_center,
@@ -1000,8 +1079,35 @@ fn render_stage_canvas(
                 egui::Align2::CENTER_TOP,
                 &actor_position.actor,
                 egui::FontId::proportional(10.0),
-                egui::Color32::LIGHT_GREEN,
+                actor_fill,
             );
+
+            let actor_hitbox = egui::Rect::from_center_size(actor_center, egui::vec2(30.0, 30.0));
+
+            let actor_response = ui.interact(
+                actor_hitbox,
+                ui.make_persistent_id((
+                    "thespis-stage-actor",
+                    &active_cue.script_block_id,
+                    &actor_position.actor,
+                )),
+                egui::Sense::drag(),
+            );
+
+            if actor_response.dragged() {
+                if let Some(pointer_position) = actor_response.interact_pointer_pos() {
+                    let (x, y) = screen_point_to_stage(stage_map, stage_rect, pointer_position);
+
+                    move_request = Some(ActorMoveRequest {
+                        script_block_id: active_cue.script_block_id.clone(),
+                        actor: actor_position.actor.clone(),
+                        x,
+                        y,
+                    });
+
+                    ui.ctx().request_repaint();
+                }
+            }
         }
     } else {
         painter.text(
@@ -1020,7 +1126,11 @@ fn render_stage_canvas(
         "Active playback block: {active_label} | Selected reader block: {selected_label}"
     ));
 
-    ui.weak("Stage map is read-only in this increment. Drag-and-drop blocking edits arrive next.");
+    ui.weak(
+        "Drag active-cue actor dots to reposition them. Changes are held in memory until saved.",
+    );
+
+    move_request
 }
 
 fn stage_point_to_screen(
@@ -1035,6 +1145,23 @@ fn stage_point_to_screen(
     egui::pos2(
         stage_rect.left() + normalized_x * stage_rect.width(),
         stage_rect.top() + normalized_y * stage_rect.height(),
+    )
+}
+
+fn screen_point_to_stage(
+    stage_map: &StageMap,
+    stage_rect: egui::Rect,
+    screen_position: egui::Pos2,
+) -> (f32, f32) {
+    let normalized_x =
+        ((screen_position.x - stage_rect.left()) / stage_rect.width()).clamp(0.0, 1.0);
+
+    let normalized_y =
+        ((screen_position.y - stage_rect.top()) / stage_rect.height()).clamp(0.0, 1.0);
+
+    (
+        normalized_x * stage_map.bounds.width,
+        normalized_y * stage_map.bounds.height,
     )
 }
 
