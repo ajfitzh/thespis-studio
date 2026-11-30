@@ -531,6 +531,21 @@ fn text_of(node: Node<'_, '_>) -> Option<String> {
         .map(str::to_owned)
 }
 
+pub fn measure_at_tick(timeline: &ScoreTimeline, tick: u64) -> Option<u32> {
+    let conductor_part = timeline.parts.first()?;
+    let last_measure = conductor_part.measures.last()?;
+
+    conductor_part
+        .measures
+        .iter()
+        .find(|measure| {
+            tick >= measure.start_tick
+                && (tick < measure.end_tick
+                    || (measure.index == last_measure.index && tick == measure.end_tick))
+        })
+        .map(|measure| measure.index)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
