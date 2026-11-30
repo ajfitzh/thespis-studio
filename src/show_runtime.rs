@@ -1,16 +1,17 @@
 //! Deterministic carry-forward resolution for blocking and lighting.
 
 use crate::stage::{BlockingCue, LightingCue, RgbColor, StageMap};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RuntimeStageState {
     pub lighting: Option<RuntimeLighting>,
     pub actors: Vec<RuntimeActor>,
     pub stage_cleared: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuntimeLighting {
     pub source_script_block_id: String,
     pub label: String,
@@ -20,7 +21,7 @@ pub struct RuntimeLighting {
     pub fade_progress: f32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuntimeActor {
     // Used by the GUI drag target; intentionally absent from the text-only TUI.
     #[allow(dead_code)]
@@ -448,6 +449,51 @@ mod tests {
         assert_eq!(runtime.actors[0].y, 10.0);
         assert_eq!(runtime.actors[0].color.red, 10);
         assert_eq!(runtime.actors[0].facing_deg, 45.0);
+    }
+
+    #[test]
+    fn runtime_state_round_trips_through_snapshot_json() {
+        let runtime = RuntimeStageState {
+            lighting: Some(RuntimeLighting {
+                source_script_block_id: "cue-a".to_owned(),
+                label: "Blue State".to_owned(),
+                color: RgbColor {
+                    red: 20,
+                    green: 60,
+                    blue: 180,
+                },
+                intensity: 0.6,
+                blackout: false,
+                fade_progress: 0.5,
+            }),
+            actors: vec![RuntimeActor {
+                source_script_block_id: "cue-a".to_owned(),
+                actor: "ELENA".to_owned(),
+                x: 8.0,
+                y: 12.0,
+                color: RgbColor {
+                    red: 90,
+                    green: 210,
+                    blue: 130,
+                },
+                facing_deg: 45.0,
+            }],
+            stage_cleared: false,
+        };
+
+        let serialized = serde_json::to_string(&runtime).expect("runtime state should serialize");
+        let reloaded: RuntimeStageState =
+            serde_json::from_str(&serialized).expect("runtime state should deserialize");
+
+        assert_eq!(reloaded.actors.len(), 1);
+        assert_eq!(reloaded.actors[0].actor, "ELENA");
+        assert_eq!(
+            reloaded
+                .lighting
+                .as_ref()
+                .map(|lighting| lighting.label.as_str()),
+            Some("Blue State")
+        );
     }
 
     #[test]
