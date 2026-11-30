@@ -51,6 +51,9 @@ pub struct ScriptBlock {
 
     #[serde(default)]
     pub playback_link: PlaybackLink,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nommer: Option<NommerProvenance>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -63,6 +66,53 @@ pub enum ScriptBlockKind {
     MusicCue,
     VampMarker,
     UnderscoreMarker,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NommerProvenance {
+    pub input_hash: String,
+    pub original_block_type: String,
+
+    #[serde(default)]
+    pub delivery_mode: Option<String>,
+
+    pub confidence: f32,
+    pub source_page: usize,
+    pub line_idx: usize,
+    pub bbox: NommerBoundingBox,
+
+    #[serde(default)]
+    pub song_context: Option<String>,
+
+    #[serde(default)]
+    pub notes: Vec<String>,
+
+    #[serde(default)]
+    pub alignment: Option<NommerAlignmentProvenance>,
+
+    #[serde(default)]
+    pub review: Option<NommerReviewProvenance>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NommerBoundingBox {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NommerAlignmentProvenance {
+    pub target: String,
+    pub confidence: f32,
+    pub rationale: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NommerReviewProvenance {
+    pub confidence: f32,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

@@ -1,6 +1,8 @@
 mod core;
 mod cue_readout;
 mod musicxml;
+#[allow(dead_code)]
+mod nommer_import;
 mod project;
 mod script;
 mod session;
