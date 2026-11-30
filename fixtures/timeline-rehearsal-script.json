@@ -1,0 +1,90 @@
+{
+  "title": "Timeline Demonstration Rehearsal Script",
+  "characters": [
+    "ELENA",
+    "MARCUS"
+  ],
+  "blocks": [
+    {
+      "id": "song-timeline-demo",
+      "kind": "song_header",
+      "text": "Timeline Demonstration",
+      "playback_link": {
+        "music_ref": {
+          "score_id": "timeline-demonstration",
+          "measure_start": 1,
+          "measure_end": 2,
+          "bpm": 120.0
+        }
+      }
+    },
+    {
+      "id": "cue-downbeat",
+      "kind": "music_cue",
+      "text": "Begin on the downbeat.",
+      "playback_link": {
+        "audio_timestamp_ms": 0,
+        "music_ref": {
+          "score_id": "timeline-demonstration",
+          "measure_start": 1,
+          "measure_end": 1,
+          "bpm": 120.0
+        }
+      }
+    },
+    {
+      "id": "line-elena-timeline",
+      "kind": "dialogue",
+      "character": "ELENA",
+      "text": "I will follow the cue into the next measure.",
+      "playback_link": {
+        "audio_timestamp_ms": 1500
+      }
+    },
+    {
+      "id": "lyric-timeline",
+      "kind": "lyric",
+      "text": "Carry the line across the measure break.",
+      "playback_link": {
+        "music_ref": {
+          "score_id": "timeline-demonstration",
+          "measure_start": 1,
+          "measure_end": 2,
+          "bpm": 96.0
+        }
+      }
+    },
+    {
+      "id": "vamp-timeline",
+      "kind": "vamp_marker",
+      "text": "Loop measure two until released.",
+      "playback_link": {
+        "music_ref": {
+          "score_id": "timeline-demonstration",
+          "measure_start": 2,
+          "measure_end": 2,
+          "bpm": 96.0
+        }
+      }
+    },
+    {
+      "id": "underscore-timeline",
+      "kind": "underscore_marker",
+      "text": "Underscore continues beneath the transition.",
+      "playback_link": {
+        "audio_timestamp_ms": 3000,
+        "music_ref": {
+          "score_id": "timeline-demonstration",
+          "measure_start": 2,
+          "measure_end": 2,
+          "bpm": 96.0
+        }
+      }
+    },
+    {
+      "id": "direction-timeline",
+      "kind": "stage_direction",
+      "text": "Marcus crosses downstage as the final note sustains."
+    }
+  ]
+}

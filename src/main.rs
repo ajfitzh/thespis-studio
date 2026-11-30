@@ -1,6 +1,7 @@
 mod core;
 mod musicxml;
 mod script;
+mod timeline;
 mod tui;
 
 #[cfg(feature = "audio")]
@@ -13,6 +14,9 @@ use anyhow::{bail, Context, Result};
 use musicxml::ScoreDocument;
 use script::ScriptDocument;
 use std::path::PathBuf;
+use timeline::ScoreTimeline;
+
+type ImportedScore = (ScoreDocument, Option<ScoreTimeline>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LaunchMode {
@@ -51,16 +55,7 @@ fn main() -> Result<()> {
     );
 
     let imported_score = match options.open_path {
-        Some(path) => {
-            let score = musicxml::import_file(&path)?;
-            tracing::info!(
-                title = %score.title,
-                parts = score.part_count,
-                measures = score.measure_count,
-                "MusicXML score imported"
-            );
-            Some(score)
-        }
+        Some(path) => Some(import_score(&path)?),
         None => None,
     };
 
@@ -88,12 +83,30 @@ fn main() -> Result<()> {
         LaunchMode::Default => run_default(preflight_summary, imported_score, imported_script),
         LaunchMode::Tui => tui::run(
             &preflight_summary,
-            imported_score.as_ref(),
+            imported_score.as_ref().map(|(score, _)| score),
+            imported_score
+                .as_ref()
+                .and_then(|(_, timeline)| timeline.as_ref()),
             imported_script.as_ref(),
         ),
         LaunchMode::Gui => run_gui(preflight_summary, imported_score, imported_script),
         LaunchMode::Help => unreachable!("help is handled before startup preflight"),
     }
+}
+
+fn import_score(path: &PathBuf) -> Result<ImportedScore> {
+    let score = musicxml::import_file(path)?;
+    let timeline = timeline::extract_timeline_from_path(path)?;
+
+    tracing::info!(
+        title = %score.title,
+        parts = score.part_count,
+        measures = score.measure_count,
+        timeline_available = timeline.is_some(),
+        "MusicXML score imported"
+    );
+
+    Ok((score, timeline))
 }
 
 fn parse_cli() -> Result<CliOptions> {
@@ -150,12 +163,26 @@ fn set_launch_mode(current: &mut LaunchMode, requested: LaunchMode) -> Result<()
 }
 
 fn print_imported_summaries(
-    imported_score: Option<&ScoreDocument>,
+    imported_score: Option<&ImportedScore>,
     imported_script: Option<&ScriptDocument>,
 ) {
-    if let Some(score) = imported_score {
+    if let Some((score, timeline)) = imported_score {
         println!("=== Imported MusicXML Score ===");
         println!("{}", musicxml::format_summary(score));
+
+        match timeline {
+            Some(timeline) => {
+                println!();
+                println!("=== MusicXML Event Timeline ===");
+                println!("{}", timeline::format_timeline_summary(timeline));
+                println!("{}", timeline::format_event_preview(timeline, 4));
+            }
+            None => {
+                println!();
+                println!("=== MusicXML Event Timeline ===");
+                println!("No event timeline is available for score-timewise input yet.");
+            }
+        }
     }
 
     if imported_score.is_some() && imported_script.is_some() {
@@ -171,38 +198,64 @@ fn print_imported_summaries(
             "{}",
             script::format_script_preview(script_document, usize::MAX)
         );
+
+        if let Some((_, Some(timeline))) = imported_score {
+            println!();
+            println!("=== Script-to-Measure Cue Resolution ===");
+            println!(
+                "{}",
+                script::format_cue_resolution_preview(script_document, timeline, usize::MAX,)
+            );
+        }
     }
 }
 
 fn run_default(
     preflight_summary: String,
-    score: Option<ScoreDocument>,
+    imported_score: Option<ImportedScore>,
     script_document: Option<ScriptDocument>,
 ) -> Result<()> {
     #[cfg(feature = "gui")]
     {
-        gui::run(preflight_summary, score, script_document)
+        let (score, timeline) = match imported_score {
+            Some((score, timeline)) => (Some(score), timeline),
+            None => (None, None),
+        };
+
+        gui::run(preflight_summary, score, timeline, script_document)
     }
 
     #[cfg(not(feature = "gui"))]
     {
-        tui::run(&preflight_summary, score.as_ref(), script_document.as_ref())
+        tui::run(
+            &preflight_summary,
+            imported_score.as_ref().map(|(score, _)| score),
+            imported_score
+                .as_ref()
+                .and_then(|(_, timeline)| timeline.as_ref()),
+            script_document.as_ref(),
+        )
     }
 }
 
 fn run_gui(
     preflight_summary: String,
-    score: Option<ScoreDocument>,
+    imported_score: Option<ImportedScore>,
     script_document: Option<ScriptDocument>,
 ) -> Result<()> {
     #[cfg(feature = "gui")]
     {
-        gui::run(preflight_summary, score, script_document)
+        let (score, timeline) = match imported_score {
+            Some((score, timeline)) => (Some(score), timeline),
+            None => (None, None),
+        };
+
+        gui::run(preflight_summary, score, timeline, script_document)
     }
 
     #[cfg(not(feature = "gui"))]
     {
-        let _ = (preflight_summary, score, script_document);
+        let _ = (preflight_summary, imported_score, script_document);
         bail!("GUI support was not compiled. Rebuild with `--features gui`.")
     }
 }
@@ -216,22 +269,22 @@ USAGE:
     thespis-studio [OPTION] [--open <PATH>] [--script <PATH>]
 
 OPTIONS:
-    --open <PATH>    Read and summarize a .xml, .musicxml, or compressed .mxl score.
-    --script <PATH>  Read and summarize a Thespis rehearsal-script .json file.
+    --open <PATH>    Read a .xml, .musicxml, or compressed .mxl score.
+    --script <PATH>  Read a Thespis rehearsal-script .json file.
     --tui            Launch the terminal interface; optionally use with --open and --script.
     --gui            Launch the graphical interface; optionally use with --open and --script.
     -h, --help       Show this help text.
 
 EXAMPLES:
-    thespis-studio --open fixtures/title-composer.musicxml
-    thespis-studio --open fixtures/title-composer.mxl
-    thespis-studio --script fixtures/rehearsal-script.json
-    thespis-studio --tui --open fixtures/title-composer.mxl --script fixtures/rehearsal-script.json
-    thespis-studio --gui --open fixtures/title-composer.mxl --script fixtures/rehearsal-script.json
+    thespis-studio --open fixtures/timeline.musicxml
+    thespis-studio --open fixtures/timeline.musicxml --script fixtures/rehearsal-script.json
+    thespis-studio --tui --open fixtures/timeline.musicxml --script fixtures/rehearsal-script.json
+    thespis-studio --gui --open fixtures/timeline.musicxml --script fixtures/rehearsal-script.json
 
 CURRENT IMPLEMENTATION:
-    Plain MusicXML, compressed MXL, and rehearsal-script JSON import are supported.
-    The GUI and TUI render inline dialogue, lyrics, music cues, vamps, and underscore markers.
+    MusicXML metadata, compressed MXL, script JSON, and score-partwise event timelines are supported.
+    Timeline extraction supports notes, rests, chords, durations, divisions, tempo, backup, and forward.
+    Score-timewise metadata imports remain supported, but score-timewise event-timeline extraction is deferred.
     Playback transport, Follow Playback, Jump to Line, loop vamp, rehearsal filters,
     and spoken cue readout are planned for subsequent milestones.
 "

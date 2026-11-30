@@ -344,6 +344,71 @@ fn text_of(node: Node<'_, '_>) -> Option<String> {
         .map(str::to_owned)
 }
 
+// M4B_TIMELINE_EXTENSION
+//
+// This loader intentionally reuses the same ZIP/container validation rules as
+// the existing importer. Timeline extraction uses this function to obtain the
+// original uncompressed MusicXML document for either plain or compressed input.
+
+pub fn load_musicxml_text(path: impl AsRef<Path>) -> Result<String> {
+    let path = path.as_ref();
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+
+    match extension.as_str() {
+        "xml" | "musicxml" => fs::read_to_string(path)
+            .with_context(|| format!("could not read MusicXML file {}", path.display())),
+        "mxl" => load_compressed_musicxml_text(path),
+        _ => bail!(
+            "unsupported score file extension for {}; expected .xml, .musicxml, or .mxl",
+            path.display()
+        ),
+    }
+}
+
+fn load_compressed_musicxml_text(path: &Path) -> Result<String> {
+    let archive_file = fs::File::open(path).with_context(|| {
+        format!(
+            "could not open compressed MusicXML archive {}",
+            path.display()
+        )
+    })?;
+
+    let mut archive = ZipArchive::new(archive_file)
+        .with_context(|| format!("could not read ZIP archive {}", path.display()))?;
+
+    if archive.len() > MAX_ARCHIVE_ENTRIES {
+        bail!(
+            "compressed MusicXML archive has {} entries; maximum supported is {MAX_ARCHIVE_ENTRIES}",
+            archive.len()
+        )
+    }
+
+    let container_bytes = read_archive_entry(
+        &mut archive,
+        "META-INF/container.xml",
+        MAX_CONTAINER_BYTES,
+        "MusicXML container metadata",
+    )?;
+
+    let container_xml = std::str::from_utf8(&container_bytes)
+        .context("META-INF/container.xml is not valid UTF-8 XML")?;
+
+    let rootfile_path = parse_container_rootfile(container_xml)?;
+
+    let score_bytes = read_archive_entry(
+        &mut archive,
+        &rootfile_path,
+        MAX_SCORE_BYTES,
+        "MusicXML root score",
+    )?;
+
+    String::from_utf8(score_bytes).context("compressed MusicXML root score is not valid UTF-8 XML")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

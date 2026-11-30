@@ -288,6 +288,102 @@ fn validate_music_reference(block_id: &str, music_ref: &MusicReference) -> Resul
     Ok(())
 }
 
+use crate::timeline::ScoreTimeline;
+
+#[derive(Debug, Clone)]
+pub enum MusicCueResolution {
+    Resolved {
+        block_id: String,
+        measure_start: u32,
+        measure_end: u32,
+        start_tick: u64,
+        end_tick: u64,
+    },
+    Unresolved {
+        block_id: String,
+        measure_start: u32,
+        measure_end: u32,
+        reason: String,
+    },
+}
+
+pub fn resolve_music_cues(
+    script_document: &ScriptDocument,
+    timeline: &ScoreTimeline,
+) -> Vec<MusicCueResolution> {
+    script_document
+        .blocks
+        .iter()
+        .filter_map(|block| {
+            let music_ref = block.playback_link.music_ref.as_ref()?;
+
+            Some(
+                match timeline.measure_range_ticks(music_ref.measure_start, music_ref.measure_end) {
+                    Some((start_tick, end_tick)) => MusicCueResolution::Resolved {
+                        block_id: block.id.clone(),
+                        measure_start: music_ref.measure_start,
+                        measure_end: music_ref.measure_end,
+                        start_tick,
+                        end_tick,
+                    },
+                    None => MusicCueResolution::Unresolved {
+                        block_id: block.id.clone(),
+                        measure_start: music_ref.measure_start,
+                        measure_end: music_ref.measure_end,
+                        reason: "referenced measure range is unavailable in the conductor timeline"
+                            .to_owned(),
+                    },
+                },
+            )
+        })
+        .collect()
+}
+
+pub fn format_cue_resolution_preview(
+    script_document: &ScriptDocument,
+    timeline: &ScoreTimeline,
+    maximum_cues: usize,
+) -> String {
+    let resolutions = resolve_music_cues(script_document, timeline);
+
+    if resolutions.is_empty() {
+        return "No script blocks link to MusicXML measures.".to_owned();
+    }
+
+    let mut lines = Vec::new();
+
+    for resolution in resolutions.iter().take(maximum_cues) {
+        match resolution {
+            MusicCueResolution::Resolved {
+                block_id,
+                measure_start,
+                measure_end,
+                start_tick,
+                end_tick,
+            } => lines.push(format!(
+                "{block_id}: M. {measure_start}–{measure_end} => ticks {start_tick}–{end_tick}"
+            )),
+            MusicCueResolution::Unresolved {
+                block_id,
+                measure_start,
+                measure_end,
+                reason,
+            } => lines.push(format!(
+                "{block_id}: M. {measure_start}–{measure_end} => unresolved ({reason})"
+            )),
+        }
+    }
+
+    if resolutions.len() > maximum_cues {
+        lines.push(format!(
+            "... {} additional cue resolution(s) not shown",
+            resolutions.len() - maximum_cues
+        ));
+    }
+
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -370,5 +466,44 @@ mod tests {
             parse_script_text(None, script).expect_err("empty script should fail validation");
 
         assert!(error.to_string().contains("at least one block"));
+    }
+    #[test]
+    fn resolves_matching_script_cues_to_timeline_ticks() {
+        let script_document = import_file("fixtures/timeline-rehearsal-script.json")
+            .expect("matching script fixture should import");
+
+        let timeline = crate::timeline::extract_timeline_from_text(include_str!(
+            "../fixtures/timeline.musicxml"
+        ))
+        .expect("timeline fixture should parse")
+        .expect("partwise timeline should be available");
+
+        let resolutions = resolve_music_cues(&script_document, &timeline);
+
+        assert_eq!(resolutions.len(), 5);
+        assert!(resolutions
+            .iter()
+            .all(|resolution| matches!(resolution, MusicCueResolution::Resolved { .. })));
+
+        let downbeat = resolutions
+            .iter()
+            .find(|resolution| {
+                matches!(
+                    resolution,
+                    MusicCueResolution::Resolved { block_id, .. } if block_id == "cue-downbeat"
+                )
+            })
+            .expect("downbeat cue should resolve");
+
+        assert!(matches!(
+            downbeat,
+            MusicCueResolution::Resolved {
+                measure_start: 1,
+                measure_end: 1,
+                start_tick: 0,
+                end_tick: 8,
+                ..
+            }
+        ));
     }
 }
