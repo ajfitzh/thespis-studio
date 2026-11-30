@@ -105,10 +105,19 @@ impl StudioApp {
             )
         });
 
-        let selected_block_id = script_document
-            .as_ref()
-            .and_then(|script_document| script_document.blocks.first())
-            .map(|block| block.id.clone());
+        let selected_block_id = script_document.as_ref().and_then(|script_document| {
+            script_document
+                .runtime_selected_block_id
+                .as_ref()
+                .filter(|saved_block_id| {
+                    script_document
+                        .blocks
+                        .iter()
+                        .any(|block| &block.id == *saved_block_id)
+                })
+                .cloned()
+                .or_else(|| script_document.blocks.first().map(|block| block.id.clone()))
+        });
 
         let preferences = initial_preferences.unwrap_or_default();
 

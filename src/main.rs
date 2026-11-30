@@ -31,6 +31,8 @@ use timeline::ScoreTimeline;
 
 type ImportedScore = (ScoreDocument, Option<ScoreTimeline>);
 
+const DEFAULT_SESSION_STATE_PATH: &str = ".thespis/session-state.json";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LaunchMode {
     Default,
@@ -67,15 +69,49 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    let session_state = match options.session_state_path.as_ref() {
-        Some(session_state_path) => {
-            let session_state = session::import_file(session_state_path)?;
-            tracing::info!(
-                summary = %session::format_summary(&session_state),
-                "local session state loaded"
-            );
-            Some(session_state)
-        }
+    let automatic_session_candidate = if options.session_state_path.is_none()
+        && options.project_path.is_none()
+        && options.open_path.is_none()
+        && options.script_path.is_none()
+        && options.soundfont_path.is_none()
+        && options.render_wav_path.is_none()
+        && options.play_wav_path.is_none()
+        && options.edit_block_text.is_none()
+        && !options.save_script
+    {
+        let default_path = PathBuf::from(DEFAULT_SESSION_STATE_PATH);
+        default_path.is_file().then_some(default_path)
+    } else {
+        None
+    };
+
+    let session_state_path = options
+        .session_state_path
+        .as_ref()
+        .or(automatic_session_candidate.as_ref());
+
+    let session_loaded_automatically =
+        options.session_state_path.is_none() && automatic_session_candidate.is_some();
+
+    let session_state = match session_state_path {
+        Some(session_state_path) => match session::import_file(session_state_path) {
+            Ok(session_state) => {
+                tracing::info!(
+                    summary = %session::format_summary(&session_state),
+                    automatic = session_loaded_automatically,
+                    "local session state loaded"
+                );
+                Some(session_state)
+            }
+            Err(error) if session_loaded_automatically => {
+                tracing::warn!(
+                    path = %session_state_path.display(),
+                    "automatic session restore skipped: {error}"
+                );
+                None
+            }
+            Err(error) => return Err(error),
+        },
         None => None,
     };
 
@@ -187,6 +223,12 @@ fn main() -> Result<()> {
         script_document.runtime_project_path = project.source_path.clone();
     }
 
+    if let (Some(session_state), Some(script_document)) =
+        (session_state.as_ref(), imported_script.as_mut())
+    {
+        script_document.runtime_selected_block_id = session_state.last_selected_block_id.clone();
+    }
+
     if let Some((block_id, replacement_text)) = options.edit_block_text.as_ref() {
         let script_document = imported_script
             .as_mut()
@@ -287,6 +329,7 @@ fn main() -> Result<()> {
     }
 
     if options.mode == LaunchMode::Default
+        && !session_loaded_automatically
         && (imported_score.is_some() || imported_script.is_some())
     {
         print_imported_summaries(imported_score.as_ref(), imported_script.as_ref());

@@ -50,8 +50,22 @@ impl ReaderState {
 
         let preferences = initial_preferences.cloned().unwrap_or_default();
 
-        Self {
-            selected_index: 0,
+        let saved_selected_index = script_document
+            .and_then(|script_document| {
+                script_document
+                    .runtime_selected_block_id
+                    .as_deref()
+                    .and_then(|saved_block_id| {
+                        script_document
+                            .blocks
+                            .iter()
+                            .position(|block| block.id == saved_block_id)
+                    })
+            })
+            .unwrap_or(0);
+
+        let mut reader = Self {
+            selected_index: saved_selected_index,
             scroll_offset: 0,
             follow_playback: preferences.follow_playback,
             selected_character: preferences.selected_character,
@@ -61,7 +75,19 @@ impl ReaderState {
             editing: false,
             editing_block_id: None,
             edit_buffer: String::new(),
+        };
+
+        if let Some(script_document) = script_document {
+            let visible_indices = reader.visible_indices(script_document, None);
+
+            if !visible_indices.contains(&reader.selected_index) {
+                reader.selected_index = *visible_indices.first().unwrap_or(&0);
+            }
+
+            reader.ensure_selection_visible(&visible_indices);
         }
+
+        reader
     }
 
     fn visible_indices(

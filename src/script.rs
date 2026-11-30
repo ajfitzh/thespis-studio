@@ -26,6 +26,9 @@ pub struct ScriptDocument {
 
     #[serde(skip)]
     pub runtime_project_path: Option<PathBuf>,
+
+    #[serde(skip)]
+    pub runtime_selected_block_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
