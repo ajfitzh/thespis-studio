@@ -256,8 +256,21 @@ mod tests {
 
     #[test]
     fn saves_and_reloads_project_stage_map() {
-        let project =
+        let mut project =
             import_file("fixtures/rehearsal-project.json").expect("fixture project should import");
+
+        let stage_map = project
+            .stage_map
+            .as_mut()
+            .expect("fixture should include a stage map");
+
+        let actor_position = &mut stage_map.blocking_cues[0].actor_positions[0];
+        actor_position.color = Some(crate::stage::RgbColor {
+            red: 80,
+            green: 170,
+            blue: 255,
+        });
+        actor_position.facing_deg = Some(45.0);
 
         let destination = std::env::temp_dir().join(format!(
             "thespis-project-stage-save-{}-{}.json",
@@ -277,6 +290,21 @@ mod tests {
 
         assert_eq!(stage_map.blocking_cues.len(), 3);
         assert_eq!(stage_map.lighting_cues.len(), 3);
+
+        let actor_position = &stage_map.blocking_cues[0].actor_positions[0];
+        assert_eq!(
+            actor_position.color.as_ref().map(|color| color.red),
+            Some(80)
+        );
+        assert_eq!(
+            actor_position.color.as_ref().map(|color| color.green),
+            Some(170)
+        );
+        assert_eq!(
+            actor_position.color.as_ref().map(|color| color.blue),
+            Some(255)
+        );
+        assert_eq!(actor_position.facing_deg, Some(45.0));
 
         let _ = std::fs::remove_file(destination);
     }

@@ -424,6 +424,51 @@ impl StudioApp {
         );
     }
 
+    fn update_actor_style(
+        &mut self,
+        source_script_block_id: &str,
+        actor: &str,
+        color: stage::RgbColor,
+        facing_deg: f32,
+    ) {
+        let Some(script_document) = self.script_document.as_mut() else {
+            self.transport_status = "No rehearsal script is loaded for actor styling.".to_owned();
+            return;
+        };
+
+        let Some(stage_map) = script_document.runtime_stage_map.as_mut() else {
+            self.transport_status =
+                "No stage map is attached to the active rehearsal project.".to_owned();
+            return;
+        };
+
+        let Some(blocking_cue) = stage_map
+            .blocking_cues
+            .iter_mut()
+            .find(|cue| cue.script_block_id == source_script_block_id)
+        else {
+            self.transport_status =
+                format!("No blocking cue exists for actor style source {source_script_block_id}.");
+            return;
+        };
+
+        let Some(actor_position) = blocking_cue
+            .actor_positions
+            .iter_mut()
+            .find(|actor_position| actor_position.actor == actor)
+        else {
+            self.transport_status =
+                format!("No actor position exists for {actor} in cue {source_script_block_id}.");
+            return;
+        };
+
+        actor_position.color = Some(color);
+        actor_position.facing_deg = Some(facing_deg);
+
+        self.stage_dirty = true;
+        self.transport_status = format!("Updated actor style for {actor}. Stage map is unsaved.");
+    }
+
     fn apply_actor_move(&mut self, move_request: ActorMoveRequest) {
         let Some(script_document) = self.script_document.as_mut() else {
             self.transport_status = "No rehearsal script is loaded for stage editing.".to_owned();
@@ -1060,6 +1105,77 @@ impl eframe::App for StudioApp {
                     }
                 } else {
                     ui.weak("Select a script block or start playback to inspect blocking continuity.");
+                }
+
+                ui.separator();
+                ui.heading("Actor Style Inspector");
+
+                let selected_runtime_actor = self
+                    .selected_stage_actor
+                    .as_deref()
+                    .and_then(|selected_actor| {
+                        runtime_stage_state
+                            .actors
+                            .iter()
+                            .find(|actor| actor.actor == selected_actor)
+                    })
+                    .cloned();
+
+                if let Some(selected_runtime_actor) = selected_runtime_actor {
+                    let mut red = selected_runtime_actor.color.red;
+                    let mut green = selected_runtime_actor.color.green;
+                    let mut blue = selected_runtime_actor.color.blue;
+                    let mut facing_deg = selected_runtime_actor.facing_deg;
+                    let mut changed = false;
+
+                    ui.label(format!(
+                        "Actor: {} | Source cue: {}",
+                        selected_runtime_actor.actor,
+                        selected_runtime_actor.source_script_block_id
+                    ));
+
+                    ui.group(|ui| {
+                        ui.horizontal(|ui| {
+                            changed |= ui
+                                .add(egui::Slider::new(&mut red, 0..=255).text("Red"))
+                                .changed();
+
+                            changed |= ui
+                                .add(egui::Slider::new(&mut green, 0..=255).text("Green"))
+                                .changed();
+
+                            changed |= ui
+                                .add(egui::Slider::new(&mut blue, 0..=255).text("Blue"))
+                                .changed();
+
+                            ui.colored_label(
+                                egui::Color32::from_rgb(red, green, blue),
+                                "■■■",
+                            );
+                        });
+
+                        changed |= ui
+                            .add(
+                                egui::Slider::new(&mut facing_deg, 0.0..=359.0)
+                                    .step_by(1.0)
+                                    .text("Facing")
+                                    .suffix("°"),
+                            )
+                            .changed();
+                    });
+
+                    if changed {
+                        self.update_actor_style(
+                            &selected_runtime_actor.source_script_block_id,
+                            &selected_runtime_actor.actor,
+                            stage::RgbColor { red, green, blue },
+                            facing_deg,
+                        );
+                    }
+                } else {
+                    ui.weak(
+                        "Drag an active actor marker once to select it for persistent color and facing edits.",
+                    );
                 }
 
                 ui.separator();
