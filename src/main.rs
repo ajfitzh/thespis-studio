@@ -9,6 +9,9 @@ mod tui;
 #[cfg(feature = "audio")]
 mod audio;
 
+#[cfg(feature = "audio")]
+mod audio_render;
+
 #[cfg(feature = "gui")]
 mod gui;
 
@@ -33,6 +36,8 @@ struct CliOptions {
     mode: LaunchMode,
     open_path: Option<PathBuf>,
     script_path: Option<PathBuf>,
+    soundfont_path: Option<PathBuf>,
+    render_wav_path: Option<PathBuf>,
 }
 
 fn main() -> Result<()> {
@@ -73,6 +78,38 @@ fn main() -> Result<()> {
         }
         None => None,
     };
+
+    #[cfg(feature = "audio")]
+    if options.render_wav_path.is_some() || options.soundfont_path.is_some() {
+        let output_path = options
+            .render_wav_path
+            .as_ref()
+            .context("--render-wav requires an output WAV path")?;
+
+        let soundfont_path = options
+            .soundfont_path
+            .as_ref()
+            .context("--render-wav requires --soundfont <PATH>")?;
+
+        let (_, timeline) = imported_score
+            .as_ref()
+            .context("--render-wav requires --open <MusicXML path>")?;
+
+        let timeline = timeline
+            .as_ref()
+            .context("--render-wav currently requires score-partwise timeline extraction")?;
+
+        let render_report =
+            audio_render::render_musicxml_to_wav(timeline, soundfont_path, output_path)?;
+
+        println!("{render_report}");
+        return Ok(());
+    }
+
+    #[cfg(not(feature = "audio"))]
+    if options.render_wav_path.is_some() || options.soundfont_path.is_some() {
+        bail!("offline WAV rendering requires rebuilding with --features audio")
+    }
 
     if options.mode == LaunchMode::Default
         && (imported_score.is_some() || imported_script.is_some())
@@ -116,6 +153,8 @@ fn parse_cli() -> Result<CliOptions> {
     let mut mode = LaunchMode::Default;
     let mut open_path = None;
     let mut script_path = None;
+    let mut soundfont_path = None;
+    let mut render_wav_path = None;
 
     while let Some(argument) = args.next() {
         match argument.as_str() {
@@ -135,8 +174,29 @@ fn parse_cli() -> Result<CliOptions> {
                     bail!("--script may be provided only once");
                 }
             }
+            "--soundfont" => {
+                let path = args.next().context("missing file path after --soundfont")?;
+
+                if soundfont_path.replace(PathBuf::from(path)).is_some() {
+                    bail!("--soundfont may be provided only once");
+                }
+            }
+            "--render-wav" => {
+                let path = args
+                    .next()
+                    .context("missing output path after --render-wav")?;
+
+                if render_wav_path.replace(PathBuf::from(path)).is_some() {
+                    bail!("--render-wav may be provided only once");
+                }
+            }
             "--help" | "-h" => {
-                if mode != LaunchMode::Default || open_path.is_some() || script_path.is_some() {
+                if mode != LaunchMode::Default
+                    || open_path.is_some()
+                    || script_path.is_some()
+                    || soundfont_path.is_some()
+                    || render_wav_path.is_some()
+                {
                     bail!("--help cannot be combined with other options");
                 }
 
@@ -152,6 +212,8 @@ fn parse_cli() -> Result<CliOptions> {
         mode,
         open_path,
         script_path,
+        soundfont_path,
+        render_wav_path,
     })
 }
 
@@ -272,14 +334,19 @@ USAGE:
 
 OPTIONS:
     --open <PATH>    Read a .xml, .musicxml, or compressed .mxl score.
-    --script <PATH>  Read a Thespis rehearsal-script .json file.
-    --tui            Launch the terminal interface; optionally use with --open and --script.
+    --script <PATH>     Read a Thespis rehearsal-script .json file.
+    --soundfont <PATH>  Select an SF2 SoundFont for offline WAV synthesis.
+    --render-wav <PATH> Render an imported score-partwise timeline to stereo PCM WAV.
+    --tui               Launch the terminal interface; optionally use with --open and --script.
     --gui            Launch the graphical interface; optionally use with --open and --script.
     -h, --help       Show this help text.
 
 EXAMPLES:
     thespis-studio --open fixtures/timeline.musicxml
     thespis-studio --open fixtures/timeline.musicxml --script fixtures/rehearsal-script.json
+    thespis-studio --no-default-features --features audio --open fixtures/timeline.musicxml \
+        --soundfont assets/soundfonts/GeneralUser-GS.sf2 \
+        --render-wav .validation/timeline.wav
     thespis-studio --tui --open fixtures/timeline.musicxml --script fixtures/rehearsal-script.json
     thespis-studio --gui --open fixtures/timeline.musicxml --script fixtures/rehearsal-script.json
 

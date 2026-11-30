@@ -13,3 +13,6 @@
 
 # Local validation logs and handoff reports
 /.validation/
+
+# Locally obtained third-party audio assets; do not commit binaries.
+/assets/
