@@ -95,6 +95,9 @@ impl StudioApp {
                 script_document
                     .as_ref()
                     .and_then(script::configured_backing_audio_path),
+                script_document
+                    .as_ref()
+                    .and_then(|script_document| script_document.runtime_soundfont_path.as_deref()),
             )
         });
 
@@ -150,6 +153,9 @@ impl StudioApp {
                                 self.script_document
                                     .as_ref()
                                     .and_then(script::configured_backing_audio_path),
+                                self.script_document.as_ref().and_then(|script_document| {
+                                    script_document.runtime_soundfont_path.as_deref()
+                                }),
                             )
                         });
                     }
@@ -204,6 +210,9 @@ impl StudioApp {
                             self.script_document
                                 .as_ref()
                                 .and_then(script::configured_backing_audio_path),
+                            self.script_document.as_ref().and_then(|script_document| {
+                                script_document.runtime_soundfont_path.as_deref()
+                            }),
                         )
                     });
                 }

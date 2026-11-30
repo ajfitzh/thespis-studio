@@ -27,6 +27,7 @@ impl AudioBridge {
     pub fn prepare_with_backing(
         timeline: &ScoreTimeline,
         backing_audio_path: Option<&Path>,
+        soundfont_path: Option<&Path>,
     ) -> Self {
         if let Some(backing_audio_path) = backing_audio_path {
             if backing_audio_path.is_file() {
@@ -45,6 +46,7 @@ impl AudioBridge {
                     Err(error) => {
                         return Self::render_musicxml_fallback(
                             timeline,
+                            soundfont_path,
                             format!(
                                 "Configured backing track could not initialize ({error}); using MusicXML render fallback."
                             ),
@@ -55,6 +57,7 @@ impl AudioBridge {
 
             return Self::render_musicxml_fallback(
                 timeline,
+                soundfont_path,
                 format!(
                     "Configured backing track is unavailable ({}); using MusicXML render fallback.",
                     backing_audio_path.display()
@@ -64,6 +67,7 @@ impl AudioBridge {
 
         Self::render_musicxml_fallback(
             timeline,
+            soundfont_path,
             "No backing track configured; using MusicXML render fallback.".to_owned(),
         )
     }
@@ -144,11 +148,17 @@ impl AudioBridge {
         &self.status
     }
 
-    fn render_musicxml_fallback(timeline: &ScoreTimeline, prefix: String) -> Self {
+    fn render_musicxml_fallback(
+        timeline: &ScoreTimeline,
+        soundfont_path: Option<&Path>,
+        prefix: String,
+    ) -> Self {
         let playback_path = PathBuf::from(DEFAULT_RENDERED_WAV_PATH);
+        let selected_soundfont =
+            soundfont_path.unwrap_or_else(|| Path::new(DEFAULT_SOUNDFONT_PATH));
 
         let render_result =
-            audio_render::render_musicxml_to_wav(timeline, DEFAULT_SOUNDFONT_PATH, &playback_path);
+            audio_render::render_musicxml_to_wav(timeline, selected_soundfont, &playback_path);
 
         match render_result {
             Ok(render_report) => match LiveWavPlayer::open(&playback_path) {
@@ -156,7 +166,10 @@ impl AudioBridge {
                     player: Some(player),
                     last_snapshot: stopped_snapshot(),
                     playback_path,
-                    status: format!("{prefix} {render_report}"),
+                    status: format!(
+                        "{prefix} SoundFont: {}. {render_report}",
+                        selected_soundfont.display()
+                    ),
                 },
                 Err(error) => Self {
                     player: None,

@@ -207,6 +207,8 @@ pub fn run(
         AudioBridge::prepare_with_backing(
             timeline,
             script_document.and_then(script::configured_backing_audio_path),
+            script_document
+                .and_then(|script_document| script_document.runtime_soundfont_path.as_deref()),
         )
     });
 

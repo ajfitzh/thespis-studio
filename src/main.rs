@@ -129,6 +129,10 @@ fn main() -> Result<()> {
         if let Some(backing_audio_path) = &project.backing_audio_path {
             script_document.backing_audio_path = Some(backing_audio_path.clone());
         }
+
+        if let Some(soundfont_path) = &project.soundfont_path {
+            script_document.runtime_soundfont_path = Some(soundfont_path.clone());
+        }
     }
 
     #[cfg(feature = "audio")]
