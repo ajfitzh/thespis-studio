@@ -1,15 +1,16 @@
 //! Synchronizes the deterministic reader transport with rendered-WAV playback.
 //!
 //! The transport remains the timing authority for active-line highlighting and
-//! Follow Playback. This bridge mirrors transport state into Rodio playback.
+//! Follow Playback. This bridge mirrors transport state into Rodio playback,
+//! prefers an optional configured backing track, and supports cue-audio overlays.
 
 use crate::{
-    audio_playback::{LivePlaybackState, LiveWavPlayer},
+    audio_playback::{self, LivePlaybackState, LiveWavPlayer},
     audio_render,
     timeline::ScoreTimeline,
     transport::{PlaybackState, TransportSnapshot},
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const DEFAULT_SOUNDFONT_PATH: &str = "assets/soundfonts/GeneralUser-GS.sf2";
 const DEFAULT_RENDERED_WAV_PATH: &str = ".validation/thespis-live-score.wav";
@@ -18,50 +19,53 @@ const DISCONTINUITY_THRESHOLD_MS: u64 = 250;
 pub struct AudioBridge {
     player: Option<LiveWavPlayer>,
     last_snapshot: TransportSnapshot,
-    rendered_wav_path: PathBuf,
+    playback_path: PathBuf,
     status: String,
 }
 
 impl AudioBridge {
-    pub fn prepare(timeline: &ScoreTimeline) -> Self {
-        let rendered_wav_path = PathBuf::from(DEFAULT_RENDERED_WAV_PATH);
+    pub fn prepare_with_backing(
+        timeline: &ScoreTimeline,
+        backing_audio_path: Option<&Path>,
+    ) -> Self {
+        if let Some(backing_audio_path) = backing_audio_path {
+            if backing_audio_path.is_file() {
+                match LiveWavPlayer::open(backing_audio_path) {
+                    Ok(player) => {
+                        return Self {
+                            player: Some(player),
+                            last_snapshot: stopped_snapshot(),
+                            playback_path: backing_audio_path.to_path_buf(),
+                            status: format!(
+                                "Audio ready using configured backing track: {}.",
+                                backing_audio_path.display()
+                            ),
+                        };
+                    }
+                    Err(error) => {
+                        return Self::render_musicxml_fallback(
+                            timeline,
+                            format!(
+                                "Configured backing track could not initialize ({error}); using MusicXML render fallback."
+                            ),
+                        );
+                    }
+                }
+            }
 
-        let render_result = audio_render::render_musicxml_to_wav(
-            timeline,
-            DEFAULT_SOUNDFONT_PATH,
-            &rendered_wav_path,
-        );
-
-        match render_result {
-            Ok(render_report) => match LiveWavPlayer::open(&rendered_wav_path) {
-                Ok(player) => Self {
-                    player: Some(player),
-                    last_snapshot: TransportSnapshot {
-                        state: PlaybackState::Stopped,
-                        audio_timestamp_ms: 0,
-                        current_tick: 0,
-                        current_measure: Some(1),
-                        loop_range: None,
-                    },
-                    rendered_wav_path,
-                    status: format!("Audio ready. {render_report}"),
-                },
-                Err(error) => Self {
-                    player: None,
-                    last_snapshot: stopped_snapshot(),
-                    rendered_wav_path,
-                    status: format!(
-                        "Silent fallback: WAV rendered, but live audio output is unavailable: {error}"
-                    ),
-                },
-            },
-            Err(error) => Self {
-                player: None,
-                last_snapshot: stopped_snapshot(),
-                rendered_wav_path,
-                status: format!("Silent fallback: could not render MusicXML audio: {error}"),
-            },
+            return Self::render_musicxml_fallback(
+                timeline,
+                format!(
+                    "Configured backing track is unavailable ({}); using MusicXML render fallback.",
+                    backing_audio_path.display()
+                ),
+            );
         }
+
+        Self::render_musicxml_fallback(
+            timeline,
+            "No backing track configured; using MusicXML render fallback.".to_owned(),
+        )
     }
 
     pub fn synchronize(&mut self, snapshot: TransportSnapshot) {
@@ -112,7 +116,7 @@ impl AudioBridge {
                     "Live audio {:?} at {} ms via {}.",
                     snapshot.state,
                     snapshot.audio_timestamp_ms,
-                    self.rendered_wav_path.display()
+                    self.playback_path.display()
                 );
             }
             Err(error) => {
@@ -124,8 +128,52 @@ impl AudioBridge {
         self.last_snapshot = snapshot;
     }
 
+    pub fn trigger_cue_asset(&mut self, cue_audio_path: &Path) {
+        match audio_playback::play_wav_nonblocking(cue_audio_path) {
+            Ok(()) => {
+                self.status = format!("Cue-audio overlay started: {}.", cue_audio_path.display());
+            }
+            Err(error) => {
+                self.status =
+                    format!("Cue-audio overlay unavailable (backing transport continues): {error}");
+            }
+        }
+    }
+
     pub fn status(&self) -> &str {
         &self.status
+    }
+
+    fn render_musicxml_fallback(timeline: &ScoreTimeline, prefix: String) -> Self {
+        let playback_path = PathBuf::from(DEFAULT_RENDERED_WAV_PATH);
+
+        let render_result =
+            audio_render::render_musicxml_to_wav(timeline, DEFAULT_SOUNDFONT_PATH, &playback_path);
+
+        match render_result {
+            Ok(render_report) => match LiveWavPlayer::open(&playback_path) {
+                Ok(player) => Self {
+                    player: Some(player),
+                    last_snapshot: stopped_snapshot(),
+                    playback_path,
+                    status: format!("{prefix} {render_report}"),
+                },
+                Err(error) => Self {
+                    player: None,
+                    last_snapshot: stopped_snapshot(),
+                    playback_path,
+                    status: format!(
+                        "Silent fallback: WAV rendered, but live audio output is unavailable: {error}"
+                    ),
+                },
+            },
+            Err(error) => Self {
+                player: None,
+                last_snapshot: stopped_snapshot(),
+                playback_path,
+                status: format!("Silent fallback: could not render MusicXML audio: {error}"),
+            },
+        }
     }
 }
 

@@ -10,7 +10,10 @@ use crate::{
 };
 use anyhow::Result;
 use eframe::egui;
-use std::{path::PathBuf, time::Instant};
+use std::{
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
 pub fn run(
     preflight_summary: String,
@@ -77,7 +80,14 @@ impl StudioApp {
             .and_then(|timeline| Transport::new(timeline).ok());
 
         #[cfg(feature = "audio")]
-        let audio_bridge = timeline.as_ref().map(AudioBridge::prepare);
+        let audio_bridge = timeline.as_ref().map(|timeline| {
+            AudioBridge::prepare_with_backing(
+                timeline,
+                script_document
+                    .as_ref()
+                    .and_then(script::configured_backing_audio_path),
+            )
+        });
 
         let selected_block_id = script_document
             .as_ref()
@@ -123,7 +133,14 @@ impl StudioApp {
 
                     #[cfg(feature = "audio")]
                     {
-                        self.audio_bridge = self.timeline.as_ref().map(AudioBridge::prepare);
+                        self.audio_bridge = self.timeline.as_ref().map(|timeline| {
+                            AudioBridge::prepare_with_backing(
+                                timeline,
+                                self.script_document
+                                    .as_ref()
+                                    .and_then(script::configured_backing_audio_path),
+                            )
+                        });
                     }
 
                     self.transport_status = "Loaded score and reset transport.".to_owned();
@@ -133,6 +150,12 @@ impl StudioApp {
                     self.score = Some(score);
                     self.timeline = None;
                     self.transport = None;
+
+                    #[cfg(feature = "audio")]
+                    {
+                        self.audio_bridge = None;
+                    }
+
                     self.score_import_error = Some(format!(
                         "Score metadata imported, but timeline extraction failed: {error}"
                     ));
@@ -161,6 +184,19 @@ impl StudioApp {
                 self.selected_block_id =
                     script_document.blocks.first().map(|block| block.id.clone());
                 self.script_document = Some(script_document);
+
+                #[cfg(feature = "audio")]
+                {
+                    self.audio_bridge = self.timeline.as_ref().map(|timeline| {
+                        AudioBridge::prepare_with_backing(
+                            timeline,
+                            self.script_document
+                                .as_ref()
+                                .and_then(script::configured_backing_audio_path),
+                        )
+                    });
+                }
+
                 self.selected_character = None;
                 self.rehearsal_visibility = RehearsalVisibility::ShowAll;
                 self.script_import_error = None;
@@ -246,7 +282,10 @@ impl StudioApp {
         }
     }
 
-    fn jump_to_link(&mut self, block_id: &str, link: &PlaybackLink) {
+    fn jump_to_link(&mut self, block_id: &str, link: &PlaybackLink, cue_audio_path: Option<&Path>) {
+        #[cfg(not(feature = "audio"))]
+        let _ = cue_audio_path;
+
         self.selected_block_id = Some(block_id.to_owned());
 
         let command = if let Some(music_ref) = link.music_ref.as_ref() {
@@ -259,6 +298,14 @@ impl StudioApp {
         };
 
         self.apply_transport_command(command);
+
+        #[cfg(feature = "audio")]
+        if let (Some(audio_bridge), Some(cue_audio_path)) =
+            (self.audio_bridge.as_mut(), cue_audio_path)
+        {
+            audio_bridge.trigger_cue_asset(cue_audio_path);
+        }
+
         self.transport_status = format!("Jump to Line: {block_id}. {}", self.transport_status);
     }
 
@@ -593,7 +640,11 @@ impl eframe::App for StudioApp {
                             }
 
                             if jump_requested {
-                                self.jump_to_link(&block.id, &block.playback_link);
+                                self.jump_to_link(
+                                    &block.id,
+                                    &block.playback_link,
+                                    block.cue_audio_path.as_deref(),
+                                );
                             }
 
                             if loop_requested {

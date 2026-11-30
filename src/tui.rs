@@ -195,7 +195,12 @@ pub fn run(
     let mut transport = timeline.map(Transport::new).transpose()?;
 
     #[cfg(feature = "audio")]
-    let mut audio_bridge = timeline.map(AudioBridge::prepare);
+    let mut audio_bridge = timeline.map(|timeline| {
+        AudioBridge::prepare_with_backing(
+            timeline,
+            script_document.and_then(script::configured_backing_audio_path),
+        )
+    });
 
     let mut previous_frame_time = Instant::now();
 
@@ -303,12 +308,22 @@ pub fn run(
                 }
                 KeyCode::Char(' ') => toggle_play_pause(transport.as_mut(), &mut reader.status),
                 KeyCode::Char('s') => stop_transport(transport.as_mut(), &mut reader.status),
-                KeyCode::Enter => jump_to_selected(
-                    script_document,
-                    transport.as_mut(),
-                    reader.selected_index,
-                    &mut reader.status,
-                ),
+                KeyCode::Enter => {
+                    jump_to_selected(
+                        script_document,
+                        transport.as_mut(),
+                        reader.selected_index,
+                        &mut reader.status,
+                    );
+
+                    #[cfg(feature = "audio")]
+                    trigger_selected_cue_audio(
+                        script_document,
+                        audio_bridge.as_mut(),
+                        reader.selected_index,
+                        &mut reader.status,
+                    );
+                }
                 KeyCode::Char('l') => toggle_selected_vamp_loop(
                     script_document,
                     transport.as_mut(),
@@ -389,6 +404,33 @@ fn jump_to_selected(
     };
 
     *status = apply_jump_link(transport, &block.playback_link, &block.id);
+}
+
+#[cfg(feature = "audio")]
+fn trigger_selected_cue_audio(
+    script_document: Option<&ScriptDocument>,
+    audio_bridge: Option<&mut AudioBridge>,
+    selected_index: usize,
+    status: &mut String,
+) {
+    let Some(script_document) = script_document else {
+        return;
+    };
+
+    let Some(audio_bridge) = audio_bridge else {
+        return;
+    };
+
+    let Some(block) = script_document.blocks.get(selected_index) else {
+        return;
+    };
+
+    let Some(cue_audio_path) = script::configured_cue_audio_path(block) else {
+        return;
+    };
+
+    audio_bridge.trigger_cue_asset(cue_audio_path);
+    *status = format!("{} {}", *status, audio_bridge.status());
 }
 
 fn toggle_selected_vamp_loop(

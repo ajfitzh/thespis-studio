@@ -4,7 +4,7 @@
 //! reader session. GUI/TUI controls will use it for play, pause, stop, cue
 //! jumps, and vamp-loop restarts in the next integration step.
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
 use std::{
     fs::File,
@@ -129,6 +129,25 @@ impl LiveWavPlayer {
         self.position_ms = position_ms;
         Ok(())
     }
+}
+
+pub fn play_wav_nonblocking(path: impl AsRef<Path>) -> Result<()> {
+    let path = path.as_ref().to_path_buf();
+
+    if !path.is_file() {
+        bail!("cue-audio file does not exist: {}", path.display())
+    }
+
+    std::thread::Builder::new()
+        .name("thespis-cue-audio".to_owned())
+        .spawn(move || {
+            if let Err(error) = play_wav_blocking(&path) {
+                eprintln!("Thespis cue-audio playback error: {error}");
+            }
+        })
+        .context("could not start nonblocking cue-audio playback thread")?;
+
+    Ok(())
 }
 
 pub fn play_wav_blocking(path: impl AsRef<Path>) -> Result<String> {
