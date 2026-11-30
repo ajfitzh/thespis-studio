@@ -151,7 +151,7 @@ USAGE:
     thespis-studio [OPTION] [--open <PATH>]
 
 OPTIONS:
-    --open <PATH>  Read and summarize a plain .xml or .musicxml score file.
+    --open <PATH>  Read and summarize a .xml, .musicxml, or compressed .mxl score file.
     --tui          Launch the terminal interface; optionally use with --open.
     --gui          Launch the graphical interface; optionally use with --open.
     -h, --help     Show this help text.
@@ -167,8 +167,8 @@ BUILD PROFILES:
     cargo check --features gui,audio    GUI and audio-capable build.
 
 CURRENT LIMITATIONS:
-    Plain .xml and .musicxml import is supported.
-    Compressed .mxl import and MusicXML XSD validation are not implemented yet.
+    Plain .xml, .musicxml, and compressed .mxl import are supported.
+MusicXML XSD validation, image/media extraction, and playback are not implemented yet.
 "
     );
 }

@@ -4,8 +4,19 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
     fs,
-    path::{Path, PathBuf},
+    io::Read,
+    path::{Component, Path, PathBuf},
 };
+use zip::ZipArchive;
+
+const MAX_ARCHIVE_ENTRIES: usize = 128;
+const MAX_CONTAINER_BYTES: u64 = 1024 * 1024;
+const MAX_SCORE_BYTES: u64 = 16 * 1024 * 1024;
+
+const MUSICXML_ROOTFILE_MEDIA_TYPES: &[&str] = &[
+    "application/vnd.recordare.musicxml+xml",
+    "application/vnd.recordare.musicxml",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ScoreDocument {
@@ -26,24 +37,15 @@ pub fn import_file(path: impl AsRef<Path>) -> Result<ScoreDocument> {
         .to_ascii_lowercase();
 
     match extension.as_str() {
-        "xml" | "musicxml" => {}
-        "mxl" => {
-            bail!(
-                "compressed MusicXML (.mxl) is not supported yet; use an unpacked .xml or .musicxml file"
-            )
-        }
+        "xml" | "musicxml" => import_plain_musicxml(path),
+        "mxl" => import_compressed_musicxml(path),
         _ => {
             bail!(
-                "unsupported score file extension for {}; expected .xml or .musicxml",
+                "unsupported score file extension for {}; expected .xml, .musicxml, or .mxl",
                 path.display()
             )
         }
     }
-
-    let xml = fs::read_to_string(path)
-        .with_context(|| format!("could not read MusicXML file {}", path.display()))?;
-
-    parse_musicxml_text(Some(path), &xml)
 }
 
 pub fn parse_musicxml_text(source_path: Option<&Path>, xml: &str) -> Result<ScoreDocument> {
@@ -153,6 +155,145 @@ pub fn format_summary(score: &ScoreDocument) -> String {
     lines.join("\n")
 }
 
+fn import_plain_musicxml(path: &Path) -> Result<ScoreDocument> {
+    let xml = fs::read_to_string(path)
+        .with_context(|| format!("could not read MusicXML file {}", path.display()))?;
+
+    parse_musicxml_text(Some(path), &xml)
+}
+
+fn import_compressed_musicxml(path: &Path) -> Result<ScoreDocument> {
+    let archive_file = fs::File::open(path).with_context(|| {
+        format!(
+            "could not open compressed MusicXML archive {}",
+            path.display()
+        )
+    })?;
+
+    let mut archive = ZipArchive::new(archive_file)
+        .with_context(|| format!("could not read ZIP archive {}", path.display()))?;
+
+    if archive.len() > MAX_ARCHIVE_ENTRIES {
+        bail!(
+            "compressed MusicXML archive has {} entries; maximum supported is {MAX_ARCHIVE_ENTRIES}",
+            archive.len()
+        )
+    }
+
+    let container_bytes = read_archive_entry(
+        &mut archive,
+        "META-INF/container.xml",
+        MAX_CONTAINER_BYTES,
+        "MusicXML container metadata",
+    )?;
+
+    let container_xml = std::str::from_utf8(&container_bytes)
+        .context("META-INF/container.xml is not valid UTF-8 XML")?;
+
+    let rootfile_path = parse_container_rootfile(container_xml)?;
+
+    let score_bytes = read_archive_entry(
+        &mut archive,
+        &rootfile_path,
+        MAX_SCORE_BYTES,
+        "MusicXML root score",
+    )?;
+
+    let score_xml = std::str::from_utf8(&score_bytes)
+        .context("compressed MusicXML root score is not valid UTF-8 XML")?;
+
+    let mut score = parse_musicxml_text(Some(path), score_xml)?;
+    score.warnings.insert(
+        0,
+        format!("Imported compressed MusicXML root file: {rootfile_path}"),
+    );
+
+    Ok(score)
+}
+
+fn parse_container_rootfile(container_xml: &str) -> Result<String> {
+    let document =
+        Document::parse(container_xml).context("META-INF/container.xml is not well-formed XML")?;
+
+    let root = document.root_element();
+
+    if !is_named(root, "container") {
+        bail!(
+            "META-INF/container.xml has invalid root element {}; expected container",
+            root.tag_name().name()
+        )
+    }
+
+    let rootfile = root
+        .descendants()
+        .find(|node| is_named(*node, "rootfile"))
+        .context("META-INF/container.xml does not declare a rootfile")?;
+
+    if let Some(media_type) = rootfile.attribute("media-type") {
+        if !MUSICXML_ROOTFILE_MEDIA_TYPES.contains(&media_type) {
+            bail!("META-INF/container.xml rootfile has unsupported media-type {media_type}")
+        }
+    }
+
+    let full_path = rootfile
+        .attribute("full-path")
+        .context("META-INF/container.xml rootfile is missing required full-path")?;
+
+    if !is_safe_archive_path(full_path) {
+        bail!("META-INF/container.xml rootfile full-path is unsafe: {full_path}")
+    }
+
+    Ok(full_path.to_owned())
+}
+
+fn read_archive_entry(
+    archive: &mut ZipArchive<fs::File>,
+    entry_name: &str,
+    maximum_size: u64,
+    description: &str,
+) -> Result<Vec<u8>> {
+    if !is_safe_archive_path(entry_name) {
+        bail!("unsafe archive entry path requested: {entry_name}")
+    }
+
+    let mut entry = archive
+        .by_name(entry_name)
+        .with_context(|| format!("{description} entry {entry_name} was not found in archive"))?;
+
+    if entry.size() > maximum_size {
+        bail!(
+            "{description} entry {entry_name} is {} bytes after decompression; maximum supported is {maximum_size} bytes",
+            entry.size()
+        )
+    }
+
+    let mut bytes = Vec::with_capacity(entry.size() as usize);
+    entry
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("could not read {description} entry {entry_name}"))?;
+
+    if bytes.len() as u64 > maximum_size {
+        bail!(
+            "{description} entry {entry_name} exceeded the {maximum_size}-byte limit while reading"
+        )
+    }
+
+    Ok(bytes)
+}
+
+fn is_safe_archive_path(entry_name: &str) -> bool {
+    if entry_name.is_empty() || entry_name.contains('\\') {
+        return false;
+    }
+
+    let path = Path::new(entry_name);
+
+    !path.is_absolute()
+        && path
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)))
+}
+
 fn count_partwise_parts(root: Node<'_, '_>) -> usize {
     let declared_parts = root
         .descendants()
@@ -251,10 +392,42 @@ mod tests {
     }
 
     #[test]
-    fn rejects_compressed_mxl_until_zip_import_is_implemented() {
-        let error = import_file("fixtures/example.mxl").expect_err(".mxl should be rejected");
+    fn imports_compressed_mxl() {
+        let score =
+            import_file("fixtures/title-composer.mxl").expect("compressed fixture should import");
 
-        assert!(error.to_string().contains("compressed MusicXML"));
+        assert_eq!(score.title, "Northbound Overture");
+        assert_eq!(score.composer.as_deref(), Some("A. Composer"));
+        assert_eq!(score.part_count, 2);
+        assert_eq!(score.measure_count, 2);
+        assert!(score
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("Imported compressed MusicXML root file")));
+    }
+
+    #[test]
+    fn rejects_mxl_without_container_metadata() {
+        let error = import_file("fixtures/missing-container.mxl")
+            .expect_err("missing container metadata should fail");
+
+        assert!(error.to_string().contains("META-INF/container.xml"));
+    }
+
+    #[test]
+    fn rejects_unsafe_mxl_rootfile_path() {
+        let error = import_file("fixtures/traversal-rootfile.mxl")
+            .expect_err("traversal rootfile path should fail");
+
+        assert!(error.to_string().contains("rootfile full-path is unsafe"));
+    }
+
+    #[test]
+    fn rejects_non_musicxml_mxl_rootfile_media_type() {
+        let error = import_file("fixtures/bad-media-type.mxl")
+            .expect_err("non-MusicXML media type should fail");
+
+        assert!(error.to_string().contains("unsupported media-type"));
     }
 
     #[test]

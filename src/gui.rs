@@ -69,7 +69,7 @@ impl eframe::App for StudioApp {
             ui.horizontal(|ui| {
                 if ui.button("Choose MusicXML file…").clicked() {
                     if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("MusicXML", &["musicxml", "xml"])
+                        .add_filter("MusicXML", &["musicxml", "xml", "mxl"])
                         .pick_file()
                     {
                         self.load_score(path);
