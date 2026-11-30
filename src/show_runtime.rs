@@ -22,11 +22,18 @@ pub struct RuntimeLighting {
 
 #[derive(Debug, Clone)]
 pub struct RuntimeActor {
+    // Used by the GUI drag target; intentionally absent from the text-only TUI.
+    #[allow(dead_code)]
     pub source_script_block_id: String,
     pub actor: String,
     pub x: f32,
     pub y: f32,
+    // Used by the GUI stage canvas; TUI remains colorless by design.
+    #[allow(dead_code)]
     pub color: RgbColor,
+
+    // Used by the GUI facing tick; TUI remains text-only by design.
+    #[allow(dead_code)]
     pub facing_deg: f32,
 }
 
@@ -169,17 +176,19 @@ pub fn resolve(
 
 pub fn format_lighting(state: &RuntimeStageState) -> String {
     match &state.lighting {
-        Some(lighting) if lighting.blackout => {
-            format!("Lighting: BLACKOUT ({})", lighting.label)
-        }
+        Some(lighting) if lighting.blackout => format!(
+            "Lighting: BLACKOUT ({}) | source: {}",
+            lighting.label, lighting.source_script_block_id
+        ),
         Some(lighting) => format!(
-            "Lighting: {} | RGB({}, {}, {}) | {:.0}% | fade {:.0}%",
+            "Lighting: {} | RGB({}, {}, {}) | {:.0}% | fade {:.0}% | source: {}",
             lighting.label,
             lighting.color.red,
             lighting.color.green,
             lighting.color.blue,
             lighting.intensity * 100.0,
-            lighting.fade_progress * 100.0
+            lighting.fade_progress * 100.0,
+            lighting.source_script_block_id
         ),
         None => "Lighting: no cue has occurred yet".to_owned(),
     }

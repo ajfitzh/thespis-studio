@@ -6,7 +6,7 @@ use crate::{
     musicxml::ScoreDocument,
     project::ReaderPreferences,
     script::{self, BlockVisibility, PlaybackLink, RehearsalVisibility, ScriptDocument},
-    session,
+    session, show_runtime,
     stage::{self},
     timeline::{self, ScoreTimeline},
     transport::{PlaybackState, Transport, TransportCommand},
@@ -785,6 +785,114 @@ fn apply_jump_link(transport: &mut Transport, link: &PlaybackLink, block_id: &st
     }
 }
 
+fn resolve_runtime_stage_state(
+    stage_map: &stage::StageMap,
+    script_document: &ScriptDocument,
+    transport: Option<&Transport>,
+    active_script_block_id: Option<&str>,
+) -> show_runtime::RuntimeStageState {
+    let script_block_ids = script_document
+        .blocks
+        .iter()
+        .map(|block| block.id.clone())
+        .collect::<Vec<_>>();
+
+    let current_ms = transport
+        .map(|transport| transport.snapshot().audio_timestamp_ms)
+        .unwrap_or(0);
+
+    let script_block_starts_ms = script_document
+        .blocks
+        .iter()
+        .map(|block| {
+            transport
+                .and_then(|transport| transport.script_block_start_ms(block))
+                .or(block.playback_link.audio_timestamp_ms)
+                .unwrap_or(0)
+        })
+        .collect::<Vec<_>>();
+
+    show_runtime::resolve(
+        stage_map,
+        &script_block_ids,
+        &script_block_starts_ms,
+        active_script_block_id,
+        current_ms,
+    )
+}
+
+fn render_runtime_ascii_grid(
+    stage_map: &stage::StageMap,
+    runtime_stage_state: &show_runtime::RuntimeStageState,
+) -> String {
+    const COLUMNS: usize = 32;
+    const ROWS: usize = 12;
+
+    let mut grid = vec![vec!['.'; COLUMNS]; ROWS];
+
+    for set_piece in &stage_map.set_pieces {
+        let left = map_stage_x(stage_map, set_piece.x, COLUMNS);
+        let top = map_stage_y(stage_map, set_piece.y, ROWS);
+        let right = map_stage_x(stage_map, set_piece.x + set_piece.width, COLUMNS);
+        let bottom = map_stage_y(stage_map, set_piece.y + set_piece.height, ROWS);
+
+        for row in grid
+            .iter_mut()
+            .take(bottom.min(ROWS - 1) + 1)
+            .skip(top.min(ROWS - 1))
+        {
+            for cell in row
+                .iter_mut()
+                .take(right.min(COLUMNS - 1) + 1)
+                .skip(left.min(COLUMNS - 1))
+            {
+                *cell = '#';
+            }
+        }
+    }
+
+    for actor_position in &runtime_stage_state.actors {
+        let column = map_stage_x(stage_map, actor_position.x, COLUMNS);
+        let row = map_stage_y(stage_map, actor_position.y, ROWS);
+
+        let marker = actor_position
+            .actor
+            .chars()
+            .next()
+            .unwrap_or('?')
+            .to_ascii_uppercase();
+
+        grid[row.min(ROWS - 1)][column.min(COLUMNS - 1)] = marker;
+    }
+
+    let mut output = String::new();
+    output.push('+');
+    output.push_str(&"-".repeat(COLUMNS));
+    output.push_str("+\n");
+
+    for row in grid {
+        output.push('|');
+        output.extend(row);
+        output.push_str("|\n");
+    }
+
+    output.push('+');
+    output.push_str(&"-".repeat(COLUMNS));
+    output.push('+');
+
+    output
+}
+
+fn map_stage_x(stage_map: &stage::StageMap, x: f32, columns: usize) -> usize {
+    let ratio = (x / stage_map.bounds.width).clamp(0.0, 1.0);
+    (ratio * (columns.saturating_sub(1)) as f32).round() as usize
+}
+
+fn map_stage_y(stage_map: &stage::StageMap, y: f32, rows: usize) -> usize {
+    let ratio = (y / stage_map.bounds.height).clamp(0.0, 1.0);
+    (ratio * (rows.saturating_sub(1)) as f32).round() as usize
+}
+
 // Explicit references avoid allocating a transient render view-model.
 #[allow(clippy::too_many_arguments)]
 fn render(
@@ -875,17 +983,39 @@ fn render(
     {
         Some(stage_map) => {
             let cue_label = active_stage_block_id.unwrap_or("no active script block");
-            let lighting_readout =
-                stage::format_active_lighting_cue(stage_map, active_stage_block_id);
+
+            let runtime_stage_state = script_document
+                .map(|script_document| {
+                    resolve_runtime_stage_state(
+                        stage_map,
+                        script_document,
+                        transport,
+                        active_stage_block_id,
+                    )
+                })
+                .unwrap_or_default();
+
+            let blocking_readout = if runtime_stage_state.stage_cleared {
+                "Blocking: STAGE CLEARED".to_owned()
+            } else if runtime_stage_state.actors.is_empty() {
+                "Blocking: no cue has occurred yet".to_owned()
+            } else {
+                format!(
+                    "Blocking: {} active actor position(s)",
+                    runtime_stage_state.actors.len()
+                )
+            };
 
             format!(
                 "{}
 Active cue: {cue_label}
 {}
+{}
 {}",
                 stage::format_summary(stage_map),
-                lighting_readout,
-                stage::render_ascii_grid(stage_map, active_stage_block_id)
+                show_runtime::format_lighting(&runtime_stage_state),
+                blocking_readout,
+                render_runtime_ascii_grid(stage_map, &runtime_stage_state)
             )
         }
         None => "No stage map is attached to the active rehearsal project.".to_owned(),

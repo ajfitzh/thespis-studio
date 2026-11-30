@@ -288,6 +288,8 @@ pub fn lighting_cue_for_script_block<'a>(
         .find(|cue| cue.script_block_id == script_block_id)
 }
 
+// Retained for direct StageMap consumers and focused unit coverage.
+#[allow(dead_code)]
 pub fn format_active_lighting_cue(
     stage_map: &StageMap,
     active_script_block_id: Option<&str>,
@@ -371,6 +373,8 @@ pub fn save_visualizer_snapshot(
     Ok(())
 }
 
+// Retained for direct StageMap consumers; TUI now renders resolved runtime state.
+#[allow(dead_code)]
 pub fn render_ascii_grid(stage_map: &StageMap, active_script_block_id: Option<&str>) -> String {
     const COLUMNS: usize = 32;
     const ROWS: usize = 12;
@@ -432,11 +436,13 @@ pub fn render_ascii_grid(stage_map: &StageMap, active_script_block_id: Option<&s
     output
 }
 
+#[allow(dead_code)]
 fn map_x(stage_map: &StageMap, x: f32, columns: usize) -> usize {
     let ratio = (x / stage_map.bounds.width).clamp(0.0, 1.0);
     (ratio * (columns.saturating_sub(1)) as f32).round() as usize
 }
 
+#[allow(dead_code)]
 fn map_y(stage_map: &StageMap, y: f32, rows: usize) -> usize {
     let ratio = (y / stage_map.bounds.height).clamp(0.0, 1.0);
     (ratio * (rows.saturating_sub(1)) as f32).round() as usize

@@ -7,6 +7,7 @@ use crate::{
     project::{self, ReaderPreferences},
     script::{self, BlockVisibility, PlaybackLink, RehearsalVisibility, ScriptDocument},
     session,
+    show_runtime::{self, RuntimeStageState},
     stage::{self, StageMap},
     timeline::{self, ScoreTimeline},
     transport::{PlaybackState, Transport, TransportCommand},
@@ -201,6 +202,125 @@ impl StudioApp {
                     format!("Unable to reopen rehearsal project for stage save: {error}");
             }
         }
+    }
+
+    fn runtime_stage_state(
+        &self,
+        stage_map: &StageMap,
+        active_script_block_id: Option<&str>,
+    ) -> RuntimeStageState {
+        let Some(script_document) = self.script_document.as_ref() else {
+            return RuntimeStageState::default();
+        };
+
+        let script_block_ids = script_document
+            .blocks
+            .iter()
+            .map(|block| block.id.clone())
+            .collect::<Vec<_>>();
+
+        let current_ms = self
+            .transport
+            .as_ref()
+            .map(|transport| transport.snapshot().audio_timestamp_ms)
+            .unwrap_or(0);
+
+        let script_block_starts_ms = script_document
+            .blocks
+            .iter()
+            .map(|block| {
+                self.transport
+                    .as_ref()
+                    .and_then(|transport| transport.script_block_start_ms(block))
+                    .or(block.playback_link.audio_timestamp_ms)
+                    .unwrap_or(0)
+            })
+            .collect::<Vec<_>>();
+
+        show_runtime::resolve(
+            stage_map,
+            &script_block_ids,
+            &script_block_starts_ms,
+            active_script_block_id,
+            current_ms,
+        )
+    }
+
+    fn update_blocking_cue(&mut self, blocking_cue: stage::BlockingCue) {
+        let script_block_id = blocking_cue.script_block_id.clone();
+
+        let Some(script_document) = self.script_document.as_mut() else {
+            self.transport_status =
+                "No rehearsal script is loaded for blocking editing.".to_owned();
+            return;
+        };
+
+        let Some(stage_map) = script_document.runtime_stage_map.as_mut() else {
+            self.transport_status =
+                "No stage map is attached to the active rehearsal project.".to_owned();
+            return;
+        };
+
+        if let Some(existing_cue) = stage_map
+            .blocking_cues
+            .iter_mut()
+            .find(|cue| cue.script_block_id == script_block_id)
+        {
+            *existing_cue = blocking_cue;
+        } else {
+            stage_map.blocking_cues.push(blocking_cue);
+        }
+
+        self.stage_dirty = true;
+        self.transport_status = format!(
+            "Updated blocking cue for script block {script_block_id}. Stage map is unsaved."
+        );
+    }
+
+    fn clone_previous_blocking_cue(&mut self, target_script_block_id: &str) {
+        let previous_cue = {
+            let Some(script_document) = self.script_document.as_ref() else {
+                self.transport_status =
+                    "No rehearsal script is loaded for blocking editing.".to_owned();
+                return;
+            };
+
+            let Some(target_index) = script_document
+                .blocks
+                .iter()
+                .position(|block| block.id == target_script_block_id)
+            else {
+                self.transport_status =
+                    format!("Script block {target_script_block_id} was not found.");
+                return;
+            };
+
+            let Some(stage_map) = script_document.runtime_stage_map.as_ref() else {
+                self.transport_status =
+                    "No stage map is attached to the active rehearsal project.".to_owned();
+                return;
+            };
+
+            script_document.blocks[..target_index]
+                .iter()
+                .rev()
+                .find_map(|block| {
+                    stage::blocking_cue_for_script_block(stage_map, &block.id)
+                        .filter(|cue| !cue.clear_stage)
+                        .cloned()
+                })
+        };
+
+        let Some(mut previous_cue) = previous_cue else {
+            self.transport_status =
+                "No prior non-cleared blocking cue is available to clone.".to_owned();
+            return;
+        };
+
+        previous_cue.script_block_id = target_script_block_id.to_owned();
+        previous_cue.transition_ms = 0;
+        previous_cue.clear_stage = false;
+        self.update_blocking_cue(previous_cue);
     }
 
     fn export_visualizer_snapshot(&mut self, active_script_block_id: Option<&str>) {
@@ -850,14 +970,87 @@ impl eframe::App for StudioApp {
                 ui.separator();
                 ui.heading("2D Stage Map / Blocking + Lighting");
 
+                let runtime_stage_state =
+                    self.runtime_stage_state(&stage_map, active_block_id.as_deref());
+
                 if let Some(move_request) = render_stage_canvas(
                     ui,
                     &stage_map,
+                    &runtime_stage_state,
                     active_block_id.as_deref(),
                     self.selected_block_id.as_deref(),
                     self.selected_stage_actor.as_deref(),
                 ) {
                     self.apply_actor_move(move_request);
+                }
+
+                ui.separator();
+                ui.heading("Blocking Cue Inspector");
+
+                let blocking_target_block_id = self
+                    .selected_block_id
+                    .clone()
+                    .or_else(|| active_block_id.clone());
+
+                if let Some(blocking_target_block_id) = blocking_target_block_id {
+                    match stage::blocking_cue_for_script_block(
+                        &stage_map,
+                        &blocking_target_block_id,
+                    )
+                    .cloned()
+                    {
+                        Some(mut blocking_cue) => {
+                            let mut changed = false;
+
+                            ui.group(|ui| {
+                                changed |= ui
+                                    .add(
+                                        egui::Slider::new(
+                                            &mut blocking_cue.transition_ms,
+                                            0..=10_000,
+                                        )
+                                        .text("Actor transition")
+                                        .suffix(" ms"),
+                                    )
+                                    .changed();
+
+                                let clear_stage_changed = ui
+                                    .checkbox(&mut blocking_cue.clear_stage, "Clear stage")
+                                    .changed();
+
+                                if clear_stage_changed && blocking_cue.clear_stage {
+                                    blocking_cue.actor_positions.clear();
+                                }
+
+                                changed |= clear_stage_changed;
+
+                                if blocking_cue.clear_stage {
+                                    ui.weak(
+                                        "This cue explicitly clears all carried-forward actor positions.",
+                                    );
+                                } else {
+                                    ui.weak(
+                                        "Drag actors on the map to edit positions. Optional color and facing values remain JSON-authorable.",
+                                    );
+                                }
+                            });
+
+                            if changed {
+                                self.update_blocking_cue(blocking_cue);
+                            }
+                        }
+                        None => {
+                            ui.weak(
+                                "No blocking cue exists for this block. Clone the prior formation to direct incrementally.",
+                            );
+
+                            if ui.button("Clone Previous Blocking Cue").clicked() {
+                                self.clone_previous_blocking_cue(&blocking_target_block_id);
+                            }
+                        }
+                    }
+                } else {
+                    ui.weak("Select a script block or start playback to inspect blocking continuity.");
                 }
 
                 ui.separator();
@@ -944,6 +1137,23 @@ impl eframe::App for StudioApp {
                                         ),
                                         "■■■",
                                     );
+                                });
+
+                                ui.horizontal(|ui| {
+                                    changed |= ui
+                                        .add(
+                                            egui::Slider::new(
+                                                &mut lighting_cue.fade_ms,
+                                                0..=10_000,
+                                            )
+                                            .text("Fade")
+                                            .suffix(" ms"),
+                                        )
+                                        .changed();
+
+                                    changed |= ui
+                                        .checkbox(&mut lighting_cue.blackout, "Blackout")
+                                        .changed();
                                 });
 
                                 remove_requested = ui.button("Remove Lighting Cue").clicked();
@@ -1260,6 +1470,7 @@ struct ActorMoveRequest {
 fn render_stage_canvas(
     ui: &mut egui::Ui,
     stage_map: &StageMap,
+    runtime_stage_state: &RuntimeStageState,
     active_block_id: Option<&str>,
     selected_block_id: Option<&str>,
     selected_stage_actor: Option<&str>,
@@ -1311,38 +1522,39 @@ fn render_stage_canvas(
         );
     }
 
-    if let Some(lighting_cue) = active_block_id.and_then(|script_block_id| {
-        stage::lighting_cue_for_script_block(stage_map, script_block_id)
-    }) {
-        let overlay_alpha = (lighting_cue.intensity.clamp(0.0, 1.0) * 180.0).round() as u8;
-        let overlay_color = egui::Color32::from_rgba_unmultiplied(
-            lighting_cue.color.red,
-            lighting_cue.color.green,
-            lighting_cue.color.blue,
-            overlay_alpha,
-        );
+    if let Some(lighting) = &runtime_stage_state.lighting {
+        if !lighting.blackout {
+            let overlay_alpha = (lighting.intensity.clamp(0.0, 1.0) * 180.0).round() as u8;
+            let overlay_color = egui::Color32::from_rgba_unmultiplied(
+                lighting.color.red,
+                lighting.color.green,
+                lighting.color.blue,
+                overlay_alpha,
+            );
 
-        painter.rect_filled(stage_rect, 0.0, overlay_color);
+            painter.rect_filled(stage_rect, 0.0, overlay_color);
+        }
 
         painter.text(
             stage_rect.right_bottom() - egui::vec2(6.0, 6.0),
             egui::Align2::RIGHT_BOTTOM,
-            format!(
-                "LIGHTING: {} {:.0}%",
-                lighting_cue.label,
-                lighting_cue.intensity * 100.0
-            ),
+            if lighting.blackout {
+                format!("LIGHTING: BLACKOUT ({})", lighting.label)
+            } else {
+                format!(
+                    "LIGHTING: {} {:.0}% ({:.0}% fade)",
+                    lighting.label,
+                    lighting.intensity * 100.0,
+                    lighting.fade_progress * 100.0
+                )
+            },
             egui::FontId::proportional(11.0),
             egui::Color32::WHITE,
         );
     }
 
-    let active_cue = active_block_id.and_then(|script_block_id| {
-        stage::blocking_cue_for_script_block(stage_map, script_block_id)
-    });
-
-    if let Some(active_cue) = active_cue {
-        for actor_position in &active_cue.actor_positions {
+    if !runtime_stage_state.actors.is_empty() {
+        for actor_position in &runtime_stage_state.actors {
             let actor_center =
                 stage_point_to_screen(stage_map, stage_rect, actor_position.x, actor_position.y);
 
@@ -1351,7 +1563,11 @@ fn render_stage_canvas(
             let actor_fill = if is_selected_actor {
                 egui::Color32::YELLOW
             } else {
-                egui::Color32::from_rgb(90, 210, 130)
+                egui::Color32::from_rgb(
+                    actor_position.color.red,
+                    actor_position.color.green,
+                    actor_position.color.blue,
+                )
             };
 
             painter.circle_filled(actor_center, 12.0, actor_fill);
@@ -1360,6 +1576,15 @@ fn render_stage_canvas(
                 actor_center,
                 12.0,
                 egui::Stroke::new(2.0_f32, egui::Color32::WHITE),
+            );
+
+            let facing_radians = (actor_position.facing_deg - 90.0).to_radians();
+            let facing_tip =
+                actor_center + egui::vec2(facing_radians.cos() * 10.0, facing_radians.sin() * 10.0);
+
+            painter.line_segment(
+                [actor_center, facing_tip],
+                egui::Stroke::new(2.0_f32, egui::Color32::BLACK),
             );
 
             let actor_label = actor_position
@@ -1392,7 +1617,7 @@ fn render_stage_canvas(
                 actor_hitbox,
                 ui.make_persistent_id((
                     "thespis-stage-actor",
-                    &active_cue.script_block_id,
+                    &actor_position.source_script_block_id,
                     &actor_position.actor,
                 )),
                 egui::Sense::drag(),
@@ -1403,7 +1628,7 @@ fn render_stage_canvas(
                     let (x, y) = screen_point_to_stage(stage_map, stage_rect, pointer_position);
 
                     move_request = Some(ActorMoveRequest {
-                        script_block_id: active_cue.script_block_id.clone(),
+                        script_block_id: actor_position.source_script_block_id.clone(),
                         actor: actor_position.actor.clone(),
                         x,
                         y,
@@ -1417,7 +1642,11 @@ fn render_stage_canvas(
         painter.text(
             stage_rect.center(),
             egui::Align2::CENTER_CENTER,
-            "No blocking positions for the current active script block.",
+            if runtime_stage_state.stage_cleared {
+                "Stage explicitly cleared by the active blocking state."
+            } else {
+                "No blocking positions have occurred for the current script position."
+            },
             egui::FontId::proportional(13.0),
             egui::Color32::GRAY,
         );
@@ -1425,7 +1654,7 @@ fn render_stage_canvas(
 
     let active_label = active_block_id.unwrap_or("none");
     let selected_label = selected_block_id.unwrap_or("none");
-    let lighting_label = stage::format_active_lighting_cue(stage_map, active_block_id);
+    let lighting_label = show_runtime::format_lighting(runtime_stage_state);
 
     ui.label(format!(
         "Active playback block: {active_label} | Selected reader block: {selected_label}"
