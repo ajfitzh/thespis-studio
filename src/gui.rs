@@ -4,7 +4,7 @@ use crate::audio_bridge::AudioBridge;
 use crate::{
     cue_readout::{self, CueReadoutMode},
     musicxml::{self, ScoreDocument},
-    project::ReaderPreferences,
+    project::{self, ReaderPreferences},
     script::{self, BlockVisibility, PlaybackLink, RehearsalVisibility, ScriptDocument},
     session,
     stage::{self, StageMap},
@@ -150,6 +150,56 @@ impl StudioApp {
             script_dirty: false,
             selected_stage_actor: None,
             stage_dirty: false,
+        }
+    }
+
+    fn save_stage_map(&mut self) {
+        let project_path = match self
+            .script_document
+            .as_ref()
+            .and_then(|script_document| script_document.runtime_project_path.clone())
+        {
+            Some(project_path) => project_path,
+            None => {
+                self.transport_status =
+                    "Save Stage Map requires a rehearsal project launched with --project."
+                        .to_owned();
+                return;
+            }
+        };
+
+        let runtime_stage_map = match self
+            .script_document
+            .as_ref()
+            .and_then(|script_document| script_document.runtime_stage_map.clone())
+        {
+            Some(stage_map) => stage_map,
+            None => {
+                self.transport_status =
+                    "No stage map is attached to the active rehearsal project.".to_owned();
+                return;
+            }
+        };
+
+        match project::import_file(&project_path) {
+            Ok(mut rehearsal_project) => {
+                rehearsal_project.stage_map = Some(runtime_stage_map);
+
+                match project::save_file(&rehearsal_project, &project_path) {
+                    Ok(()) => {
+                        self.stage_dirty = false;
+                        self.transport_status =
+                            format!("Saved stage map to {}.", project_path.display());
+                    }
+                    Err(error) => {
+                        self.transport_status = format!("Unable to save stage map: {error}");
+                    }
+                }
+            }
+            Err(error) => {
+                self.transport_status =
+                    format!("Unable to reopen rehearsal project for stage save: {error}");
+            }
         }
     }
 
@@ -719,10 +769,16 @@ impl eframe::App for StudioApp {
                 }
 
                 if self.stage_dirty {
-                    ui.colored_label(
-                        egui::Color32::YELLOW,
-                        "Stage Map Modified — Unsaved",
-                    );
+                    ui.horizontal(|ui| {
+                        ui.colored_label(
+                            egui::Color32::YELLOW,
+                            "Stage Map Modified — Unsaved",
+                        );
+
+                        if ui.button("Save Stage Map").clicked() {
+                            self.save_stage_map();
+                        }
+                    });
                 }
             }
 

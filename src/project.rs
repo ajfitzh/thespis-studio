@@ -88,6 +88,50 @@ pub fn import_file(path: impl AsRef<Path>) -> Result<RehearsalProject> {
     Ok(project)
 }
 
+pub fn save_file(project: &RehearsalProject, destination: impl AsRef<Path>) -> Result<()> {
+    validate(project)?;
+
+    let destination = destination.as_ref();
+
+    if destination
+        .extension()
+        .and_then(|extension| extension.to_str())
+        != Some("json")
+    {
+        bail!(
+            "rehearsal-project save destination must use .json extension: {}",
+            destination.display()
+        )
+    }
+
+    let parent = destination.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = destination
+        .file_name()
+        .and_then(|file_name| file_name.to_str())
+        .context("rehearsal-project save destination has no usable file name")?;
+
+    let temporary_path = parent.join(format!(".{file_name}.thespis-tmp"));
+
+    let serialized =
+        serde_json::to_string_pretty(project).context("could not serialize rehearsal project")?;
+
+    fs::write(&temporary_path, format!("{serialized}\n")).with_context(|| {
+        format!(
+            "could not write temporary project {}",
+            temporary_path.display()
+        )
+    })?;
+
+    fs::rename(&temporary_path, destination).with_context(|| {
+        format!(
+            "could not replace rehearsal project {} with temporary output",
+            destination.display()
+        )
+    })?;
+
+    Ok(())
+}
+
 pub fn validate(project: &RehearsalProject) -> Result<()> {
     if project.schema_version != PROJECT_SCHEMA_VERSION {
         bail!(
@@ -194,6 +238,35 @@ mod tests {
         assert!(project.reader.follow_playback);
         assert_eq!(project.reader.selected_character.as_deref(), Some("ELENA"));
         assert!(format_summary(&project).contains("Cue readout: Pre-recorded Cue Audio"));
+    }
+
+    #[test]
+    fn saves_and_reloads_project_stage_map() {
+        let project =
+            import_file("fixtures/rehearsal-project.json").expect("fixture project should import");
+
+        let destination = std::env::temp_dir().join(format!(
+            "thespis-project-stage-save-{}-{}.json",
+            std::process::id(),
+            std::thread::current().name().unwrap_or("test")
+        ));
+
+        save_file(&project, &destination).expect("project should save");
+
+        let reloaded = import_file(&destination).expect("saved project should reload");
+
+        assert!(reloaded.stage_map.is_some());
+        assert_eq!(
+            reloaded
+                .stage_map
+                .as_ref()
+                .expect("stage map should be present")
+                .blocking_cues
+                .len(),
+            3
+        );
+
+        let _ = std::fs::remove_file(destination);
     }
 
     #[test]
