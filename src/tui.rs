@@ -1,3 +1,4 @@
+use crate::musicxml::{self, ScoreDocument};
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::{
@@ -6,9 +7,9 @@ use ratatui::{
     Frame,
 };
 
-pub fn run(summary: &str) -> Result<()> {
+pub fn run(preflight_summary: &str, score: Option<&ScoreDocument>) -> Result<()> {
     ratatui::run(|terminal| {
-        terminal.draw(|frame| render(frame, summary))?;
+        terminal.draw(|frame| render(frame, preflight_summary, score))?;
 
         loop {
             if let Event::Key(key) = event::read()? {
@@ -25,17 +26,22 @@ pub fn run(summary: &str) -> Result<()> {
     Ok(())
 }
 
-fn render(frame: &mut Frame, summary: &str) {
+fn render(frame: &mut Frame, preflight_summary: &str, score: Option<&ScoreDocument>) {
+    let score_text = score
+        .map(musicxml::format_summary)
+        .unwrap_or_else(|| "No score file loaded. Use --open <path> to import one.".to_owned());
+
     let text = format!(
         "Thespis Studio\n\n\
-         Minimal terminal interface is active.\n\
+         MusicXML import shell is active.\n\
          Press q or Esc to exit.\n\n\
-         Startup preflight:\n{summary}"
+         Score summary:\n{score_text}\n\n\
+         Startup preflight:\n{preflight_summary}"
     );
 
     let panel = Paragraph::new(text)
         .block(Block::bordered().title(" Thespis Studio — TUI "))
-        .alignment(Alignment::Center);
+        .alignment(Alignment::Left);
 
     frame.render_widget(panel, frame.area());
 }
