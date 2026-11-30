@@ -62,20 +62,36 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    if let Some(project_path) = options.project_path.as_ref() {
-        if options.open_path.is_some()
-            || options.script_path.is_some()
-            || options.soundfont_path.is_some()
-            || options.render_wav_path.is_some()
-            || options.play_wav_path.is_some()
-        {
-            bail!("--project cannot be combined with other file-selection options")
-        }
+    let rehearsal_project = match options.project_path.as_ref() {
+        Some(project_path) => {
+            if options.open_path.is_some()
+                || options.script_path.is_some()
+                || options.soundfont_path.is_some()
+                || options.render_wav_path.is_some()
+                || options.play_wav_path.is_some()
+            {
+                bail!("--project cannot be combined with direct file-selection options")
+            }
 
-        let rehearsal_project = project::import_file(project_path)?;
-        println!("{}", project::format_summary(&rehearsal_project));
-        return Ok(());
-    }
+            let project = project::import_file(project_path)?;
+            tracing::info!(
+                summary = %project::format_summary(&project),
+                "rehearsal project loaded"
+            );
+            Some(project)
+        }
+        None => None,
+    };
+
+    let selected_score_path = rehearsal_project
+        .as_ref()
+        .map(|project| project.musicxml_path.clone())
+        .or(options.open_path.clone());
+
+    let selected_script_path = rehearsal_project
+        .as_ref()
+        .map(|project| project.script_path.clone())
+        .or(options.script_path.clone());
 
     let preflight_summary = core::starter_project_preflight()?;
 
@@ -85,12 +101,12 @@ fn main() -> Result<()> {
         "audio feature compiled"
     );
 
-    let imported_score = match options.open_path {
+    let imported_score = match selected_score_path {
         Some(path) => Some(import_score(&path)?),
         None => None,
     };
 
-    let imported_script = match options.script_path {
+    let mut imported_script = match selected_script_path {
         Some(path) => {
             let script_document = script::import_file(&path)?;
             tracing::info!(
@@ -102,6 +118,14 @@ fn main() -> Result<()> {
         }
         None => None,
     };
+
+    if let (Some(project), Some(script_document)) =
+        (rehearsal_project.as_ref(), imported_script.as_mut())
+    {
+        if let Some(backing_audio_path) = &project.backing_audio_path {
+            script_document.backing_audio_path = Some(backing_audio_path.clone());
+        }
+    }
 
     #[cfg(feature = "audio")]
     if let Some(wav_path) = options.play_wav_path.as_ref() {
@@ -395,7 +419,7 @@ USAGE:
     thespis-studio [OPTION] [--open <PATH>] [--script <PATH>]
 
 OPTIONS:
-    --project <PATH> Open and validate a rehearsal-project .json configuration.
+    --project <PATH> Launch from a rehearsal-project .json configuration.
     --open <PATH>    Read a .xml, .musicxml, or compressed .mxl score.
     --script <PATH>     Read a Thespis rehearsal-script .json file.
     --soundfont <PATH>  Select an SF2 SoundFont for offline WAV synthesis.
