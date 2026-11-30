@@ -1,49 +1,202 @@
 //! Feature-gated live playback for rendered audio files.
 //!
-//! This module is intentionally small: it proves Rodio can use the host audio
-//! device with the rendered MusicXML WAV. GUI/TUI transport synchronization and
-//! seekable playback are the next implementation step.
+//! `LiveWavPlayer` owns the Rodio output stream and sink for the lifetime of a
+//! reader session. GUI/TUI controls will use it for play, pause, stop, cue
+//! jumps, and vamp-loop restarts in the next integration step.
 
 use anyhow::{Context, Result};
-use rodio::{Decoder, OutputStream, Sink, Source};
-use std::{fs::File, io::BufReader, path::Path};
+use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
+use std::{
+    fs::File,
+    io::BufReader,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LivePlaybackState {
+    Stopped,
+    Playing,
+    Paused,
+}
+
+#[allow(dead_code)]
+pub struct LiveWavPlayer {
+    _stream: OutputStream,
+    stream_handle: OutputStreamHandle,
+    sink: Sink,
+    path: PathBuf,
+    duration_ms: Option<u64>,
+    position_ms: u64,
+    state: LivePlaybackState,
+}
+
+#[allow(dead_code)]
+impl LiveWavPlayer {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref().to_path_buf();
+
+        let duration_ms = read_duration_ms(&path)?;
+
+        let (_stream, stream_handle) = OutputStream::try_default()
+            .context("could not open the default audio output device")?;
+
+        let sink = create_sink(&stream_handle, &path, 0)?;
+        sink.pause();
+
+        Ok(Self {
+            _stream,
+            stream_handle,
+            sink,
+            path,
+            duration_ms,
+            position_ms: 0,
+            state: LivePlaybackState::Stopped,
+        })
+    }
+
+    pub fn play(&mut self) {
+        self.sink.play();
+        self.state = LivePlaybackState::Playing;
+    }
+
+    pub fn pause(&mut self) {
+        if self.state == LivePlaybackState::Playing {
+            self.sink.pause();
+            self.state = LivePlaybackState::Paused;
+        }
+    }
+
+    pub fn stop(&mut self) -> Result<()> {
+        self.restart_at(0, false)?;
+        self.state = LivePlaybackState::Stopped;
+        Ok(())
+    }
+
+    pub fn seek(&mut self, position_ms: u64) -> Result<()> {
+        let should_play = self.state == LivePlaybackState::Playing;
+        self.restart_at(position_ms, should_play)?;
+
+        if !should_play {
+            self.state = LivePlaybackState::Paused;
+        }
+
+        Ok(())
+    }
+
+    pub fn restart_and_play(&mut self, position_ms: u64) -> Result<()> {
+        self.restart_at(position_ms, true)?;
+        self.state = LivePlaybackState::Playing;
+        Ok(())
+    }
+
+    pub fn wait_until_end(&self) {
+        self.sink.sleep_until_end();
+    }
+
+    pub fn state(&self) -> LivePlaybackState {
+        self.state
+    }
+
+    pub fn position_ms(&self) -> u64 {
+        self.position_ms
+    }
+
+    pub fn duration_ms(&self) -> Option<u64> {
+        self.duration_ms
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn has_finished(&self) -> bool {
+        self.state == LivePlaybackState::Playing && self.sink.empty()
+    }
+
+    fn restart_at(&mut self, requested_position_ms: u64, should_play: bool) -> Result<()> {
+        let position_ms = clamp_position(requested_position_ms, self.duration_ms);
+
+        self.sink.stop();
+        self.sink = create_sink(&self.stream_handle, &self.path, position_ms)?;
+
+        if should_play {
+            self.sink.play();
+        } else {
+            self.sink.pause();
+        }
+
+        self.position_ms = position_ms;
+        Ok(())
+    }
+}
 
 pub fn play_wav_blocking(path: impl AsRef<Path>) -> Result<String> {
-    let path = path.as_ref();
+    let mut player = LiveWavPlayer::open(path)?;
+    player.play();
+    player.wait_until_end();
 
+    let duration_text = player
+        .duration_ms()
+        .map(|duration_ms| format!("{duration_ms} ms"))
+        .unwrap_or_else(|| "unknown duration".to_owned());
+
+    Ok(format!(
+        "Completed live audio playback: {} ({duration_text}).",
+        player.path().display()
+    ))
+}
+
+fn create_sink(stream_handle: &OutputStreamHandle, path: &Path, position_ms: u64) -> Result<Sink> {
     let file = File::open(path)
         .with_context(|| format!("could not open audio file {}", path.display()))?;
 
     let decoder = Decoder::new(BufReader::new(file))
         .with_context(|| format!("could not decode audio file {}", path.display()))?;
 
-    let duration = decoder.total_duration();
+    let source = decoder.skip_duration(Duration::from_millis(position_ms));
 
-    let (_stream, stream_handle) =
-        OutputStream::try_default().context("could not open the default audio output device")?;
+    let sink = Sink::try_new(stream_handle).context("could not create the audio playback sink")?;
+    sink.append(source);
 
-    let sink = Sink::try_new(&stream_handle).context("could not create the audio playback sink")?;
+    Ok(sink)
+}
 
-    sink.append(decoder);
-    sink.play();
-    sink.sleep_until_end();
+fn read_duration_ms(path: &Path) -> Result<Option<u64>> {
+    let file = File::open(path)
+        .with_context(|| format!("could not open audio file {}", path.display()))?;
 
-    let duration_text = duration
-        .map(|duration| format!("{} ms", duration.as_millis()))
-        .unwrap_or_else(|| "unknown duration".to_owned());
+    let decoder = Decoder::new(BufReader::new(file))
+        .with_context(|| format!("could not decode audio file {}", path.display()))?;
 
-    Ok(format!(
-        "Completed live audio playback: {} ({duration_text}).",
-        path.display()
-    ))
+    Ok(decoder
+        .total_duration()
+        .map(|duration| duration.as_millis().min(u128::from(u64::MAX)) as u64))
+}
+
+fn clamp_position(requested_position_ms: u64, duration_ms: Option<u64>) -> u64 {
+    duration_ms
+        .map(|duration_ms| requested_position_ms.min(duration_ms))
+        .unwrap_or(requested_position_ms)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use super::*;
 
     #[test]
-    fn duration_display_is_measured_in_milliseconds() {
+    fn clamps_seek_position_to_known_duration() {
+        assert_eq!(clamp_position(750, Some(2_000)), 750);
+        assert_eq!(clamp_position(2_500, Some(2_000)), 2_000);
+    }
+
+    #[test]
+    fn leaves_seek_position_unbounded_when_duration_is_unknown() {
+        assert_eq!(clamp_position(2_500, None), 2_500);
+    }
+
+    #[test]
+    fn duration_display_uses_milliseconds() {
         assert_eq!(Duration::from_millis(2_250).as_millis(), 2_250);
     }
 }
