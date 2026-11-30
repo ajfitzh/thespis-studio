@@ -1,0 +1,95 @@
+{
+  "title": "Northbound Rehearsal Script",
+  "characters": [
+    "ELENA",
+    "MARCUS"
+  ],
+  "blocks": [
+    {
+      "id": "song-northbound",
+      "kind": "song_header",
+      "text": "Northbound Overture",
+      "playback_link": {
+        "music_ref": {
+          "score_id": "northbound-overture",
+          "measure_start": 1,
+          "measure_end": 8,
+          "bpm": 112.0
+        }
+      }
+    },
+    {
+      "id": "cue-house-lights",
+      "kind": "music_cue",
+      "text": "House lights fade. Orchestra begins.",
+      "playback_link": {
+        "audio_timestamp_ms": 0,
+        "music_ref": {
+          "score_id": "northbound-overture",
+          "measure_start": 1,
+          "measure_end": 1
+        }
+      }
+    },
+    {
+      "id": "line-elena-01",
+      "kind": "dialogue",
+      "character": "ELENA",
+      "text": "The road is open. We leave before dawn.",
+      "playback_link": {
+        "audio_timestamp_ms": 12500
+      }
+    },
+    {
+      "id": "line-marcus-01",
+      "kind": "dialogue",
+      "character": "MARCUS",
+      "text": "Then let the music carry us through the dark."
+    },
+    {
+      "id": "lyric-company-01",
+      "kind": "lyric",
+      "text": "Northbound, northbound, follow the morning star.",
+      "playback_link": {
+        "music_ref": {
+          "score_id": "northbound-overture",
+          "measure_start": 9,
+          "measure_end": 12,
+          "bpm": 112.0
+        }
+      }
+    },
+    {
+      "id": "vamp-transition",
+      "kind": "vamp_marker",
+      "text": "Hold for scene transition until stage-manager release.",
+      "playback_link": {
+        "music_ref": {
+          "score_id": "northbound-overture",
+          "measure_start": 13,
+          "measure_end": 16,
+          "bpm": 104.0
+        }
+      }
+    },
+    {
+      "id": "underscore-elena",
+      "kind": "underscore_marker",
+      "text": "Underscore continues below Elena's monologue.",
+      "playback_link": {
+        "audio_timestamp_ms": 48250,
+        "music_ref": {
+          "score_id": "northbound-overture",
+          "measure_start": 17,
+          "measure_end": 24,
+          "bpm": 96.0
+        }
+      }
+    },
+    {
+      "id": "direction-exit",
+      "kind": "stage_direction",
+      "text": "Marcus exits upstage. Elena remains downstage center."
+    }
+  ]
+}

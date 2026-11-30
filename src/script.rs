@@ -1,0 +1,374 @@
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeSet, HashSet},
+    fs,
+    path::{Path, PathBuf},
+};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScriptDocument {
+    pub title: String,
+
+    #[serde(default)]
+    pub characters: Vec<String>,
+
+    pub blocks: Vec<ScriptBlock>,
+
+    #[serde(skip)]
+    pub source_path: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScriptBlock {
+    pub id: String,
+    pub kind: ScriptBlockKind,
+
+    #[serde(default)]
+    pub character: Option<String>,
+
+    #[serde(default)]
+    pub text: String,
+
+    #[serde(default)]
+    pub playback_link: PlaybackLink,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ScriptBlockKind {
+    Dialogue,
+    Lyric,
+    StageDirection,
+    SongHeader,
+    MusicCue,
+    VampMarker,
+    UnderscoreMarker,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PlaybackLink {
+    #[serde(default)]
+    pub audio_timestamp_ms: Option<u64>,
+
+    #[serde(default)]
+    pub music_ref: Option<MusicReference>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MusicReference {
+    pub score_id: String,
+    pub measure_start: u32,
+    pub measure_end: u32,
+
+    #[serde(default)]
+    pub bpm: Option<f64>,
+}
+
+impl ScriptBlockKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Dialogue => "DIALOGUE",
+            Self::Lyric => "LYRIC",
+            Self::StageDirection => "DIRECTION",
+            Self::SongHeader => "SONG",
+            Self::MusicCue => "CUE",
+            Self::VampMarker => "VAMP",
+            Self::UnderscoreMarker => "UNDERSCORE",
+        }
+    }
+
+    pub fn is_inline_music_or_cue(self) -> bool {
+        matches!(
+            self,
+            Self::SongHeader | Self::MusicCue | Self::VampMarker | Self::UnderscoreMarker
+        )
+    }
+}
+
+pub fn import_file(path: impl AsRef<Path>) -> Result<ScriptDocument> {
+    let path = path.as_ref();
+
+    if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
+        bail!(
+            "unsupported script file extension for {}; expected .json",
+            path.display()
+        )
+    }
+
+    let source = fs::read_to_string(path)
+        .with_context(|| format!("could not read script file {}", path.display()))?;
+
+    parse_script_text(Some(path), &source)
+}
+
+pub fn parse_script_text(source_path: Option<&Path>, source: &str) -> Result<ScriptDocument> {
+    let mut script: ScriptDocument =
+        serde_json::from_str(source).context("script file is not valid JSON")?;
+
+    script.source_path = source_path.map(Path::to_path_buf);
+    validate_script(&script)?;
+
+    Ok(script)
+}
+
+pub fn validate_script(script: &ScriptDocument) -> Result<()> {
+    if script.title.trim().is_empty() {
+        bail!("script title must not be empty")
+    }
+
+    if script.blocks.is_empty() {
+        bail!("script must include at least one block")
+    }
+
+    let mut declared_characters = HashSet::new();
+
+    for character in &script.characters {
+        let normalized = character.trim();
+
+        if normalized.is_empty() {
+            bail!("script character names must not be empty")
+        }
+
+        if !declared_characters.insert(normalized.to_owned()) {
+            bail!("script declares duplicate character name {normalized}")
+        }
+    }
+
+    let mut block_ids = HashSet::new();
+
+    for block in &script.blocks {
+        let block_id = block.id.trim();
+
+        if block_id.is_empty() {
+            bail!("script block ID must not be empty")
+        }
+
+        if !block_ids.insert(block_id.to_owned()) {
+            bail!("script contains duplicate block ID {block_id}")
+        }
+
+        if block.text.trim().is_empty() {
+            bail!("script block {block_id} must include non-empty text")
+        }
+
+        if let Some(character) = &block.character {
+            if character.trim().is_empty() {
+                bail!("script block {block_id} has an empty character name")
+            }
+        }
+
+        if let Some(music_ref) = &block.playback_link.music_ref {
+            validate_music_reference(block_id, music_ref)?;
+        }
+    }
+
+    Ok(())
+}
+
+pub fn format_script_summary(script: &ScriptDocument) -> String {
+    let source = script
+        .source_path
+        .as_ref()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| "<in-memory script>".to_owned());
+
+    let unique_characters = script
+        .blocks
+        .iter()
+        .filter_map(|block| block.character.as_deref())
+        .collect::<BTreeSet<_>>();
+
+    let cue_count = script
+        .blocks
+        .iter()
+        .filter(|block| block.kind.is_inline_music_or_cue())
+        .count();
+
+    format!(
+        "Script: {}\nBlocks: {}\nCharacters: {}\nInline music/cue blocks: {}\nSource: {}",
+        script.title,
+        script.blocks.len(),
+        unique_characters.len(),
+        cue_count,
+        source
+    )
+}
+
+pub fn format_script_preview(script: &ScriptDocument, maximum_blocks: usize) -> String {
+    let mut lines = Vec::new();
+
+    for block in script.blocks.iter().take(maximum_blocks) {
+        lines.push(format_inline_block(block));
+    }
+
+    if script.blocks.len() > maximum_blocks {
+        lines.push(format!(
+            "... {} additional script block(s) not shown",
+            script.blocks.len() - maximum_blocks
+        ));
+    }
+
+    lines.join("\n")
+}
+
+pub fn format_inline_block(block: &ScriptBlock) -> String {
+    let character_prefix = block
+        .character
+        .as_deref()
+        .map(|character| format!("{character}: "))
+        .unwrap_or_default();
+
+    let timing = format_playback_link(&block.playback_link);
+
+    if timing.is_empty() {
+        format!(
+            "[{}] {}{}",
+            block.kind.label(),
+            character_prefix,
+            block.text
+        )
+    } else {
+        format!(
+            "[{}] {}{} | {}",
+            block.kind.label(),
+            character_prefix,
+            block.text,
+            timing
+        )
+    }
+}
+
+pub fn format_playback_link(link: &PlaybackLink) -> String {
+    let mut components = Vec::new();
+
+    if let Some(timestamp_ms) = link.audio_timestamp_ms {
+        components.push(format!("Audio: {timestamp_ms} ms"));
+    }
+
+    if let Some(music_ref) = &link.music_ref {
+        let mut measure_text = format!(
+            "Music: {} M. {}–{}",
+            music_ref.score_id, music_ref.measure_start, music_ref.measure_end
+        );
+
+        if let Some(bpm) = music_ref.bpm {
+            measure_text.push_str(&format!(" @ {bpm:.1} BPM"));
+        }
+
+        components.push(measure_text);
+    }
+
+    components.join(" | ")
+}
+
+fn validate_music_reference(block_id: &str, music_ref: &MusicReference) -> Result<()> {
+    if music_ref.score_id.trim().is_empty() {
+        bail!("script block {block_id} has a MusicXML reference with an empty score_id")
+    }
+
+    if music_ref.measure_start == 0 {
+        bail!("script block {block_id} has MusicXML measure_start 0; measures start at 1")
+    }
+
+    if music_ref.measure_end < music_ref.measure_start {
+        bail!(
+            "script block {block_id} has invalid MusicXML measure range {}–{}",
+            music_ref.measure_start,
+            music_ref.measure_end
+        )
+    }
+
+    if let Some(bpm) = music_ref.bpm {
+        if !bpm.is_finite() || bpm <= 0.0 {
+            bail!("script block {block_id} has an invalid BPM value {bpm}")
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn imports_valid_rehearsal_script() {
+        let script = import_file("fixtures/rehearsal-script.json")
+            .expect("valid rehearsal script should import");
+
+        assert_eq!(script.title, "Northbound Rehearsal Script");
+        assert_eq!(script.blocks.len(), 8);
+        assert_eq!(script.characters.len(), 2);
+        assert!(format_script_summary(&script).contains("Inline music/cue blocks: 4"));
+    }
+
+    #[test]
+    fn formats_inline_cue_block_with_measure_and_audio_links() {
+        let script = import_file("fixtures/rehearsal-script.json")
+            .expect("valid rehearsal script should import");
+
+        let cue = script
+            .blocks
+            .iter()
+            .find(|block| block.id == "cue-house-lights")
+            .expect("fixture should include the cue block");
+
+        let formatted = format_inline_block(cue);
+
+        assert!(formatted.contains("[CUE]"));
+        assert!(formatted.contains("Audio: 0 ms"));
+        assert!(formatted.contains("Music: northbound-overture M. 1–1"));
+    }
+
+    #[test]
+    fn rejects_duplicate_block_ids() {
+        let error = import_file("fixtures/invalid-script.json")
+            .expect_err("invalid fixture should fail validation");
+
+        assert!(error.to_string().contains("duplicate block ID"));
+    }
+
+    #[test]
+    fn rejects_invalid_measure_ranges() {
+        let script = r#"
+        {
+          "title": "Invalid Measure Range",
+          "blocks": [
+            {
+              "id": "bad-range",
+              "kind": "music_cue",
+              "text": "Bad cue",
+              "playback_link": {
+                "music_ref": {
+                  "score_id": "example",
+                  "measure_start": 4,
+                  "measure_end": 3
+                }
+              }
+            }
+          ]
+        }
+        "#;
+
+        let error = parse_script_text(None, script)
+            .expect_err("invalid measure range should fail validation");
+
+        assert!(error.to_string().contains("invalid MusicXML measure range"));
+    }
+
+    #[test]
+    fn rejects_script_without_blocks() {
+        let script = r#"
+        {
+          "title": "Empty Script",
+          "blocks": []
+        }
+        "#;
+
+        let error =
+            parse_script_text(None, script).expect_err("empty script should fail validation");
+
+        assert!(error.to_string().contains("at least one block"));
+    }
+}

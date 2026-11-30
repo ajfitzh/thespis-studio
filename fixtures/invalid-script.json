@@ -1,0 +1,22 @@
+{
+  "title": "Invalid Script Fixture",
+  "blocks": [
+    {
+      "id": "duplicate-cue",
+      "kind": "music_cue",
+      "text": "First cue."
+    },
+    {
+      "id": "duplicate-cue",
+      "kind": "vamp_marker",
+      "text": "Duplicate ID with an invalid measure range.",
+      "playback_link": {
+        "music_ref": {
+          "score_id": "northbound-overture",
+          "measure_start": 8,
+          "measure_end": 4
+        }
+      }
+    }
+  ]
+}
