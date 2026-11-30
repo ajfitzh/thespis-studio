@@ -40,6 +40,12 @@ pub struct BlockingCue {
 
     #[serde(default)]
     pub actor_positions: Vec<ActorPosition>,
+
+    #[serde(default)]
+    pub transition_ms: u64,
+
+    #[serde(default)]
+    pub clear_stage: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -48,9 +54,15 @@ pub struct LightingCue {
     pub label: String,
     pub color: RgbColor,
     pub intensity: f32,
+
+    #[serde(default)]
+    pub fade_ms: u64,
+
+    #[serde(default)]
+    pub blackout: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RgbColor {
     pub red: u8,
     pub green: u8,
@@ -74,6 +86,12 @@ pub struct ActorPosition {
     pub actor: String,
     pub x: f32,
     pub y: f32,
+
+    #[serde(default)]
+    pub color: Option<RgbColor>,
+
+    #[serde(default)]
+    pub facing_deg: Option<f32>,
 }
 
 pub fn validate(stage_map: &StageMap) -> Result<()> {
@@ -111,6 +129,13 @@ pub fn validate(stage_map: &StageMap) -> Result<()> {
             )
         }
 
+        if blocking_cue.clear_stage && !blocking_cue.actor_positions.is_empty() {
+            bail!(
+                "blocking cue {} clears the stage and must not include actor positions",
+                blocking_cue.script_block_id
+            )
+        }
+
         let mut actor_names = HashSet::new();
 
         for actor_position in &blocking_cue.actor_positions {
@@ -133,6 +158,16 @@ pub fn validate(stage_map: &StageMap) -> Result<()> {
                     actor_position.actor, blocking_cue.script_block_id
                 ),
             )?;
+
+            if let Some(facing_deg) = actor_position.facing_deg {
+                if !facing_deg.is_finite() || !(0.0..360.0).contains(&facing_deg) {
+                    bail!(
+                        "blocking actor {} in cue {} has facing_deg outside 0.0 through 360.0",
+                        actor_position.actor,
+                        blocking_cue.script_block_id
+                    )
+                }
+            }
         }
     }
 
@@ -431,7 +466,11 @@ mod tests {
                     actor: "ELENA".to_owned(),
                     x: 8.0,
                     y: 14.0,
+                    color: None,
+                    facing_deg: None,
                 }],
+                transition_ms: 0,
+                clear_stage: false,
             }],
             lighting_cues: vec![LightingCue {
                 script_block_id: "line-elena-timeline".to_owned(),
@@ -442,6 +481,8 @@ mod tests {
                     blue: 72,
                 },
                 intensity: 0.65,
+                fade_ms: 0,
+                blackout: false,
             }],
         }
     }

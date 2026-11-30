@@ -970,6 +970,8 @@ impl eframe::App for StudioApp {
                                         blue: 255,
                                     },
                                     intensity: 0.50,
+                                    fade_ms: 0,
+                                    blackout: false,
                                 });
                             }
                         }

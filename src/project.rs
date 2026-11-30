@@ -238,6 +238,20 @@ mod tests {
         assert!(project.reader.follow_playback);
         assert_eq!(project.reader.selected_character.as_deref(), Some("ELENA"));
         assert!(format_summary(&project).contains("Cue readout: Pre-recorded Cue Audio"));
+
+        let stage_map = project
+            .stage_map
+            .expect("fixture should include a stage map");
+        assert_eq!(stage_map.lighting_cues[0].fade_ms, 0);
+        assert!(!stage_map.lighting_cues[0].blackout);
+        assert_eq!(stage_map.blocking_cues[0].transition_ms, 0);
+        assert!(!stage_map.blocking_cues[0].clear_stage);
+        assert!(stage_map.blocking_cues[0].actor_positions[0]
+            .color
+            .is_none());
+        assert!(stage_map.blocking_cues[0].actor_positions[0]
+            .facing_deg
+            .is_none());
     }
 
     #[test]
