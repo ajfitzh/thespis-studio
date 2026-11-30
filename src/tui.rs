@@ -1,24 +1,29 @@
 use crate::{
-    musicxml::{self, ScoreDocument},
-    script::{self, PlaybackLink, ScriptDocument},
+    cue_readout::CueReadoutMode,
+    musicxml::ScoreDocument,
+    script::{self, BlockVisibility, PlaybackLink, RehearsalVisibility, ScriptDocument},
     timeline::{self, ScoreTimeline},
     transport::{PlaybackState, Transport, TransportCommand},
 };
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::{
-    layout::Alignment,
-    widgets::{Block, Paragraph},
+    layout::{Constraint, Direction, Layout},
+    style::{Color, Style},
+    widgets::{Block, Borders, Paragraph, Wrap},
     Frame,
 };
 use std::time::{Duration, Instant};
 
-const VISIBLE_SCRIPT_BLOCKS: usize = 10;
+const VISIBLE_SCRIPT_BLOCKS: usize = 9;
 
 struct ReaderState {
     selected_index: usize,
     scroll_offset: usize,
     follow_playback: bool,
+    selected_character: Option<String>,
+    rehearsal_visibility: RehearsalVisibility,
+    cue_readout_mode: CueReadoutMode,
     status: String,
 }
 
@@ -35,23 +40,60 @@ impl ReaderState {
             selected_index: 0,
             scroll_offset: 0,
             follow_playback: true,
+            selected_character: None,
+            rehearsal_visibility: RehearsalVisibility::ShowAll,
+            cue_readout_mode: CueReadoutMode::Disabled,
             status,
         }
     }
 
-    fn move_selection(&mut self, script_document: &ScriptDocument, delta: isize) {
-        let block_count = script_document.blocks.len();
+    fn visible_indices(
+        &self,
+        script_document: &ScriptDocument,
+        active_block_id: Option<&str>,
+    ) -> Vec<usize> {
+        script_document
+            .blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(index, block)| {
+                let is_active = active_block_id == Some(block.id.as_str());
 
-        if block_count == 0 {
+                let visibility = script::block_visibility(
+                    block,
+                    self.selected_character.as_deref(),
+                    self.rehearsal_visibility,
+                    is_active,
+                );
+
+                (visibility != BlockVisibility::Hidden).then_some(index)
+            })
+            .collect()
+    }
+
+    fn move_selection(
+        &mut self,
+        script_document: &ScriptDocument,
+        active_block_id: Option<&str>,
+        delta: isize,
+    ) {
+        let visible_indices = self.visible_indices(script_document, active_block_id);
+
+        if visible_indices.is_empty() {
             return;
         }
 
-        self.selected_index = self
-            .selected_index
-            .saturating_add_signed(delta)
-            .min(block_count - 1);
+        let selected_position = visible_indices
+            .iter()
+            .position(|index| *index == self.selected_index)
+            .unwrap_or(0);
 
-        self.ensure_selection_visible(block_count);
+        let updated_position = selected_position
+            .saturating_add_signed(delta)
+            .min(visible_indices.len() - 1);
+
+        self.selected_index = visible_indices[updated_position];
+        self.ensure_selection_visible(&visible_indices);
     }
 
     fn select_active_block(&mut self, script_document: &ScriptDocument, transport: &Transport) {
@@ -72,22 +114,71 @@ impl ReaderState {
         };
 
         self.selected_index = index;
-        self.ensure_selection_visible(script_document.blocks.len());
+
+        let visible_indices = self.visible_indices(script_document, Some(active_block.id.as_str()));
+        self.ensure_selection_visible(&visible_indices);
     }
 
-    fn ensure_selection_visible(&mut self, block_count: usize) {
-        if self.selected_index < self.scroll_offset {
-            self.scroll_offset = self.selected_index;
+    fn ensure_selection_visible(&mut self, visible_indices: &[usize]) {
+        let Some(selected_position) = visible_indices
+            .iter()
+            .position(|index| *index == self.selected_index)
+        else {
+            self.selected_index = *visible_indices.first().unwrap_or(&0);
+            self.scroll_offset = 0;
+            return;
+        };
+
+        if selected_position < self.scroll_offset {
+            self.scroll_offset = selected_position;
         }
 
-        let final_visible_index = self.scroll_offset + VISIBLE_SCRIPT_BLOCKS;
+        let final_visible_position = self.scroll_offset + VISIBLE_SCRIPT_BLOCKS;
 
-        if self.selected_index >= final_visible_index {
-            self.scroll_offset = self.selected_index + 1 - VISIBLE_SCRIPT_BLOCKS;
+        if selected_position >= final_visible_position {
+            self.scroll_offset = selected_position + 1 - VISIBLE_SCRIPT_BLOCKS;
         }
 
-        let maximum_offset = block_count.saturating_sub(VISIBLE_SCRIPT_BLOCKS);
+        let maximum_offset = visible_indices.len().saturating_sub(VISIBLE_SCRIPT_BLOCKS);
         self.scroll_offset = self.scroll_offset.min(maximum_offset);
+    }
+
+    fn cycle_character(&mut self, script_document: &ScriptDocument, active_block_id: Option<&str>) {
+        let characters = script::available_characters(script_document);
+
+        self.selected_character = match self.selected_character.as_deref() {
+            None => characters.first().cloned(),
+            Some(current_character) => {
+                let next_index = characters
+                    .iter()
+                    .position(|character| character == current_character)
+                    .map(|index| index + 1)
+                    .unwrap_or(0);
+
+                characters.get(next_index).cloned()
+            }
+        };
+
+        let visible_indices = self.visible_indices(script_document, active_block_id);
+        self.ensure_selection_visible(&visible_indices);
+
+        self.status = match &self.selected_character {
+            Some(character) => format!("Selected rehearsal character: {character}."),
+            None => "Selected rehearsal character: none.".to_owned(),
+        };
+    }
+
+    fn cycle_rehearsal_visibility(
+        &mut self,
+        script_document: &ScriptDocument,
+        active_block_id: Option<&str>,
+    ) {
+        self.rehearsal_visibility = self.rehearsal_visibility.next();
+
+        let visible_indices = self.visible_indices(script_document, active_block_id);
+        self.ensure_selection_visible(&visible_indices);
+
+        self.status = format!("Rehearsal Mode: {}.", self.rehearsal_visibility.label());
     }
 }
 
@@ -145,18 +236,26 @@ pub fn run(
                 continue;
             }
 
+            let active_block_id = script_document
+                .and_then(|script_document| {
+                    transport
+                        .as_ref()
+                        .and_then(|transport| transport.active_script_block(script_document))
+                })
+                .map(|block| block.id.as_str());
+
             match key.code {
                 KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
                 KeyCode::Up | KeyCode::Char('k') => {
                     if let Some(script_document) = script_document {
-                        reader.move_selection(script_document, -1);
-                        reader.status = "Selected previous script block.".to_owned();
+                        reader.move_selection(script_document, active_block_id, -1);
+                        reader.status = "Selected previous visible script block.".to_owned();
                     }
                 }
                 KeyCode::Down | KeyCode::Char('j') => {
                     if let Some(script_document) = script_document {
-                        reader.move_selection(script_document, 1);
-                        reader.status = "Selected next script block.".to_owned();
+                        reader.move_selection(script_document, active_block_id, 1);
+                        reader.status = "Selected next visible script block.".to_owned();
                     }
                 }
                 KeyCode::Char('f') => {
@@ -165,6 +264,20 @@ pub fn run(
                         "Follow Playback: {}",
                         if reader.follow_playback { "ON" } else { "OFF" }
                     );
+                }
+                KeyCode::Char('c') => {
+                    if let Some(script_document) = script_document {
+                        reader.cycle_character(script_document, active_block_id);
+                    }
+                }
+                KeyCode::Char('h') => {
+                    if let Some(script_document) = script_document {
+                        reader.cycle_rehearsal_visibility(script_document, active_block_id);
+                    }
+                }
+                KeyCode::Char('r') => {
+                    reader.cue_readout_mode = reader.cue_readout_mode.next();
+                    reader.status = reader.cue_readout_mode.status_text().to_owned();
                 }
                 KeyCode::Char(' ') => toggle_play_pause(transport.as_mut(), &mut reader.status),
                 KeyCode::Char('s') => stop_transport(transport.as_mut(), &mut reader.status),
@@ -242,7 +355,7 @@ fn jump_to_selected(
     };
 
     let Some(block) = script_document.blocks.get(selected_index) else {
-        *status = "No script block is selected.".to_owned();
+        *status = "No visible script block is selected.".to_owned();
         return;
     };
 
@@ -266,7 +379,7 @@ fn toggle_selected_vamp_loop(
     };
 
     let Some(block) = script_document.blocks.get(selected_index) else {
-        *status = "No script block is selected.".to_owned();
+        *status = "No visible script block is selected.".to_owned();
         return;
     };
 
@@ -275,9 +388,7 @@ fn toggle_selected_vamp_loop(
         return;
     };
 
-    let existing_loop = transport.snapshot().loop_range;
-
-    let command = match existing_loop {
+    let command = match transport.snapshot().loop_range {
         Some(loop_range)
             if loop_range.start_measure == music_ref.measure_start
                 && loop_range.end_measure == music_ref.measure_end =>
@@ -333,13 +444,18 @@ fn render(
     transport: Option<&Transport>,
     reader: &ReaderState,
 ) {
-    let score_text = score
-        .map(musicxml::format_summary)
-        .unwrap_or_else(|| "No score file loaded.".to_owned());
+    let areas = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(8),
+            Constraint::Min(8),
+            Constraint::Length(7),
+        ])
+        .split(frame.area());
 
-    let timeline_text = timeline
-        .map(timeline::format_timeline_summary)
-        .unwrap_or_else(|| "No score-partwise event timeline is available.".to_owned());
+    let score_title = score
+        .map(|score| score.title.as_str())
+        .unwrap_or("No score loaded");
 
     let transport_text = transport
         .map(|transport| {
@@ -365,63 +481,110 @@ fn render(
         })
         .unwrap_or_else(|| "Silent Transport: unavailable".to_owned());
 
+    let timeline_text = timeline
+        .map(timeline::format_timeline_summary)
+        .unwrap_or_else(|| "No score-partwise event timeline is available.".to_owned());
+
+    let character_text = reader.selected_character.as_deref().unwrap_or("None");
+
+    let header_text = format!(
+        "{transport_text}\n\
+         Score: {score_title}\n\
+         {timeline_text}\n\
+         Follow: {} | Character: {character_text} | Rehearsal: {} | Cue Readout: {}",
+        if reader.follow_playback { "ON" } else { "OFF" },
+        reader.rehearsal_visibility.label(),
+        reader.cue_readout_mode.label()
+    );
+
+    let header = Paragraph::new(header_text)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(" Transport / Score "),
+        )
+        .wrap(Wrap { trim: true });
+
+    frame.render_widget(header, areas[0]);
+
     let reader_text = match (script_document, transport) {
         (Some(script_document), transport) => {
             let active_id = transport
                 .and_then(|transport| transport.active_script_block(script_document))
                 .map(|block| block.id.as_str());
 
-            let visible_blocks = script_document
-                .blocks
+            let visible_indices = reader.visible_indices(script_document, active_id);
+
+            let lines = visible_indices
                 .iter()
-                .enumerate()
                 .skip(reader.scroll_offset)
                 .take(VISIBLE_SCRIPT_BLOCKS)
-                .map(|(index, block)| {
-                    let selected_marker = if index == reader.selected_index {
-                        ">"
-                    } else {
-                        " "
-                    };
-                    let active_marker = if active_id == Some(block.id.as_str()) {
-                        "*"
+                .map(|index| {
+                    let block = &script_document.blocks[*index];
+                    let is_selected = *index == reader.selected_index;
+                    let is_active = active_id == Some(block.id.as_str());
+
+                    let visibility = script::block_visibility(
+                        block,
+                        reader.selected_character.as_deref(),
+                        reader.rehearsal_visibility,
+                        is_active,
+                    );
+
+                    let selected_marker = if is_selected { ">" } else { " " };
+                    let active_marker = if is_active { "*" } else { " " };
+                    let dim_marker = if visibility == BlockVisibility::Dimmed {
+                        "~"
                     } else {
                         " "
                     };
 
                     format!(
-                        "{selected_marker}{active_marker} {}",
+                        "{selected_marker}{active_marker}{dim_marker} {}",
                         script::format_inline_block(block)
                     )
                 })
                 .collect::<Vec<_>>()
-                .join("\n");
+                .join("\n\n");
 
-            format!(
-                "Follow Playback: {}\n\
-                 Controls: Up/Down or j/k select | Enter jump | Space play/pause | s stop | l loop vamp | f follow toggle\n\
-                 Reader (* = active playback block):\n{}",
-                if reader.follow_playback { "ON" } else { "OFF" },
-                visible_blocks
-            )
+            if lines.is_empty() {
+                "No script blocks remain visible under the selected rehearsal filter.".to_owned()
+            } else {
+                lines
+            }
         }
         _ => "No rehearsal script loaded.".to_owned(),
     };
 
-    let text = format!(
-        "Thespis Studio — Interactive Reader Transport\n\n\
-         {transport_text}\n\
-         Status: {}\n\n\
-         Score:\n{score_text}\n\n\
-         Timeline:\n{timeline_text}\n\n\
-         Inline Script Reader:\n{reader_text}\n\n\
-         Startup preflight:\n{preflight_summary}",
-        reader.status
+    let reader_panel = Paragraph::new(reader_text)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(" Inline Script Reader — > selected | * active | ~ dimmed "),
+        )
+        .wrap(Wrap { trim: true });
+
+    frame.render_widget(reader_panel, areas[1]);
+
+    let footer_text = format!(
+        "Status: {}\n\
+         Controls: Up/Down or j/k select | Enter jump | Space play/pause | s stop | l loop vamp\n\
+         f Follow Playback | c character | h rehearsal mode | r cue readout | q/Esc exit\n\
+         Cue Readout: {}\n\
+         Preflight: {}",
+        reader.status,
+        reader.cue_readout_mode.status_text(),
+        preflight_summary
     );
 
-    let panel = Paragraph::new(text)
-        .block(Block::bordered().title(" Thespis Studio — TUI "))
-        .alignment(Alignment::Left);
+    let footer = Paragraph::new(footer_text)
+        .style(Style::default().fg(Color::White))
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(" Rehearsal Controls "),
+        )
+        .wrap(Wrap { trim: true });
 
-    frame.render_widget(panel, frame.area());
+    frame.render_widget(footer, areas[2]);
 }

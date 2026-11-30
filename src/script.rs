@@ -384,6 +384,104 @@ pub fn format_cue_resolution_preview(
     lines.join("\n")
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RehearsalVisibility {
+    ShowAll,
+    DimCharacter,
+    HideCharacter,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockVisibility {
+    Visible,
+    Dimmed,
+    Hidden,
+}
+
+impl RehearsalVisibility {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ShowAll => "Show All",
+            Self::DimCharacter => "Dim Character",
+            Self::HideCharacter => "Hide Character",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::ShowAll => Self::DimCharacter,
+            Self::DimCharacter => Self::HideCharacter,
+            Self::HideCharacter => Self::ShowAll,
+        }
+    }
+}
+
+pub fn available_characters(script_document: &ScriptDocument) -> Vec<String> {
+    let mut characters = BTreeSet::new();
+
+    for character in &script_document.characters {
+        let character = character.trim();
+
+        if !character.is_empty() {
+            characters.insert(character.to_owned());
+        }
+    }
+
+    for character in script_document
+        .blocks
+        .iter()
+        .filter_map(|block| block.character.as_deref())
+    {
+        let character = character.trim();
+
+        if !character.is_empty() {
+            characters.insert(character.to_owned());
+        }
+    }
+
+    characters.into_iter().collect()
+}
+
+pub fn block_visibility(
+    block: &ScriptBlock,
+    selected_character: Option<&str>,
+    rehearsal_visibility: RehearsalVisibility,
+    is_active_playback_block: bool,
+) -> BlockVisibility {
+    if is_active_playback_block {
+        return BlockVisibility::Visible;
+    }
+
+    if rehearsal_visibility == RehearsalVisibility::ShowAll {
+        return BlockVisibility::Visible;
+    }
+
+    if !matches!(
+        block.kind,
+        ScriptBlockKind::Dialogue | ScriptBlockKind::Lyric
+    ) {
+        return BlockVisibility::Visible;
+    }
+
+    let Some(selected_character) = selected_character else {
+        return BlockVisibility::Visible;
+    };
+
+    let Some(block_character) = block.character.as_deref() else {
+        return BlockVisibility::Visible;
+    };
+
+    if block_character != selected_character {
+        return BlockVisibility::Visible;
+    }
+
+    match rehearsal_visibility {
+        RehearsalVisibility::ShowAll => BlockVisibility::Visible,
+        RehearsalVisibility::DimCharacter => BlockVisibility::Dimmed,
+        RehearsalVisibility::HideCharacter => BlockVisibility::Hidden,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -505,5 +603,63 @@ mod tests {
                 ..
             }
         ));
+    }
+    #[test]
+    fn hides_selected_character_but_preserves_active_block() {
+        let script_document = import_file("fixtures/timeline-rehearsal-script.json")
+            .expect("matching script fixture should import");
+
+        let dialogue = script_document
+            .blocks
+            .iter()
+            .find(|block| block.id == "line-elena-timeline")
+            .expect("fixture should include Elena dialogue");
+
+        assert_eq!(
+            block_visibility(
+                dialogue,
+                Some("ELENA"),
+                RehearsalVisibility::HideCharacter,
+                false
+            ),
+            BlockVisibility::Hidden
+        );
+
+        assert_eq!(
+            block_visibility(
+                dialogue,
+                Some("ELENA"),
+                RehearsalVisibility::HideCharacter,
+                true
+            ),
+            BlockVisibility::Visible
+        );
+
+        let cue = script_document
+            .blocks
+            .iter()
+            .find(|block| block.id == "cue-downbeat")
+            .expect("fixture should include cue block");
+
+        assert_eq!(
+            block_visibility(
+                cue,
+                Some("ELENA"),
+                RehearsalVisibility::HideCharacter,
+                false
+            ),
+            BlockVisibility::Visible
+        );
+    }
+
+    #[test]
+    fn available_characters_merges_declared_and_referenced_characters() {
+        let script_document = import_file("fixtures/timeline-rehearsal-script.json")
+            .expect("matching script fixture should import");
+
+        assert_eq!(
+            available_characters(&script_document),
+            vec!["ELENA".to_owned(), "MARCUS".to_owned()]
+        );
     }
 }

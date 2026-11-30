@@ -1,6 +1,7 @@
 use crate::{
+    cue_readout::CueReadoutMode,
     musicxml::{self, ScoreDocument},
-    script::{self, PlaybackLink, ScriptDocument},
+    script::{self, BlockVisibility, PlaybackLink, RehearsalVisibility, ScriptDocument},
     timeline::{self, ScoreTimeline},
     transport::{PlaybackState, Transport, TransportCommand},
 };
@@ -16,8 +17,8 @@ pub fn run(
 ) -> Result<()> {
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1020.0, 800.0])
-            .with_min_inner_size([700.0, 520.0]),
+            .with_inner_size([1080.0, 820.0])
+            .with_min_inner_size([720.0, 560.0]),
         ..Default::default()
     };
 
@@ -43,6 +44,9 @@ struct StudioApp {
     transport: Option<Transport>,
     selected_block_id: Option<String>,
     follow_playback: bool,
+    selected_character: Option<String>,
+    rehearsal_visibility: RehearsalVisibility,
+    cue_readout_mode: CueReadoutMode,
     transport_status: String,
     previous_update: Instant,
     score_import_error: Option<String>,
@@ -80,6 +84,9 @@ impl StudioApp {
             transport,
             selected_block_id,
             follow_playback: true,
+            selected_character: None,
+            rehearsal_visibility: RehearsalVisibility::ShowAll,
+            cue_readout_mode: CueReadoutMode::Disabled,
             transport_status: "Silent transport ready. Audio output is not enabled yet.".to_owned(),
             previous_update: Instant::now(),
             score_import_error: None,
@@ -128,11 +135,14 @@ impl StudioApp {
                 self.selected_block_id =
                     script_document.blocks.first().map(|block| block.id.clone());
                 self.script_document = Some(script_document);
+                self.selected_character = None;
+                self.rehearsal_visibility = RehearsalVisibility::ShowAll;
                 self.script_import_error = None;
             }
             Err(error) => {
                 self.script_document = None;
                 self.selected_block_id = None;
+                self.selected_character = None;
                 self.script_import_error = Some(error.to_string());
             }
         }
@@ -252,9 +262,17 @@ impl eframe::App for StudioApp {
             }
         }
 
+        let available_characters = self
+            .script_document
+            .as_ref()
+            .map(script::available_characters)
+            .unwrap_or_default();
+
         egui::TopBottomPanel::top("top_panel").show(context, |ui| {
             ui.heading("Thespis Studio");
-            ui.label("Phase 4D: interactive silent transport, cue jumping, follow mode, and vamp-loop control.");
+            ui.label(
+                "Phase 4E: rehearsal filters, cue-readout mode selection, and inline transport.",
+            );
         });
 
         egui::CentralPanel::default().show(context, |ui| {
@@ -285,6 +303,7 @@ impl eframe::App for StudioApp {
                     self.script_document = None;
                     self.transport = None;
                     self.selected_block_id = None;
+                    self.selected_character = None;
                     self.score_import_error = None;
                     self.script_import_error = None;
                     self.transport_status = "Imported files cleared.".to_owned();
@@ -331,7 +350,73 @@ impl eframe::App for StudioApp {
                 }
             });
 
+            ui.horizontal_wrapped(|ui| {
+                let selected_character_text = self
+                    .selected_character
+                    .as_deref()
+                    .unwrap_or("No character selected");
+
+                egui::ComboBox::from_label("Rehearsal character")
+                    .selected_text(selected_character_text)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.selected_character,
+                            None,
+                            "No character selected",
+                        );
+
+                        for character in &available_characters {
+                            ui.selectable_value(
+                                &mut self.selected_character,
+                                Some(character.clone()),
+                                character,
+                            );
+                        }
+                    });
+
+                egui::ComboBox::from_label("Rehearsal mode")
+                    .selected_text(self.rehearsal_visibility.label())
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.rehearsal_visibility,
+                            RehearsalVisibility::ShowAll,
+                            RehearsalVisibility::ShowAll.label(),
+                        );
+                        ui.selectable_value(
+                            &mut self.rehearsal_visibility,
+                            RehearsalVisibility::DimCharacter,
+                            RehearsalVisibility::DimCharacter.label(),
+                        );
+                        ui.selectable_value(
+                            &mut self.rehearsal_visibility,
+                            RehearsalVisibility::HideCharacter,
+                            RehearsalVisibility::HideCharacter.label(),
+                        );
+                    });
+
+                egui::ComboBox::from_label("Cue readout")
+                    .selected_text(self.cue_readout_mode.label())
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.cue_readout_mode,
+                            CueReadoutMode::Disabled,
+                            CueReadoutMode::Disabled.label(),
+                        );
+                        ui.selectable_value(
+                            &mut self.cue_readout_mode,
+                            CueReadoutMode::PreRecordedCueAudio,
+                            CueReadoutMode::PreRecordedCueAudio.label(),
+                        );
+                        ui.selectable_value(
+                            &mut self.cue_readout_mode,
+                            CueReadoutMode::SystemTtsHook,
+                            CueReadoutMode::SystemTtsHook.label(),
+                        );
+                    });
+            });
+
             ui.label(&self.transport_status);
+            ui.weak(self.cue_readout_mode.status_text());
 
             if let Some(error) = &self.score_import_error {
                 ui.colored_label(egui::Color32::RED, "Score/timeline import warning:");
@@ -366,11 +451,22 @@ impl eframe::App for StudioApp {
                     .show(ui, |ui| {
                         for block in &blocks {
                             let is_active = active_block_id.as_deref() == Some(block.id.as_str());
+
+                            let visibility = script::block_visibility(
+                                block,
+                                self.selected_character.as_deref(),
+                                self.rehearsal_visibility,
+                                is_active,
+                            );
+
+                            if visibility == BlockVisibility::Hidden {
+                                continue;
+                            }
+
                             let is_selected =
                                 self.selected_block_id.as_deref() == Some(block.id.as_str());
 
                             let should_follow_here = self.follow_playback && is_active;
-
                             let mut jump_requested = false;
                             let mut loop_requested = false;
 
@@ -384,6 +480,8 @@ impl eframe::App for StudioApp {
 
                                     if is_active {
                                         ui.colored_label(egui::Color32::LIGHT_GREEN, label);
+                                    } else if visibility == BlockVisibility::Dimmed {
+                                        ui.colored_label(egui::Color32::GRAY, label);
                                     } else if block.kind.is_inline_music_or_cue() {
                                         ui.colored_label(egui::Color32::LIGHT_BLUE, label);
                                     } else {
@@ -391,7 +489,11 @@ impl eframe::App for StudioApp {
                                     }
 
                                     if let Some(character) = &block.character {
-                                        ui.strong(character);
+                                        if visibility == BlockVisibility::Dimmed {
+                                            ui.colored_label(egui::Color32::GRAY, character);
+                                        } else {
+                                            ui.strong(character);
+                                        }
                                     }
 
                                     if is_selected {
@@ -399,7 +501,13 @@ impl eframe::App for StudioApp {
                                     }
                                 });
 
-                                if ui.selectable_label(is_selected, &block.text).clicked() {
+                                let response = if visibility == BlockVisibility::Dimmed {
+                                    ui.colored_label(egui::Color32::GRAY, &block.text)
+                                } else {
+                                    ui.selectable_label(is_selected, &block.text)
+                                };
+
+                                if response.clicked() {
                                     jump_requested = true;
                                 }
 
@@ -440,7 +548,7 @@ impl eframe::App for StudioApp {
                         }
                     });
             } else {
-                ui.weak("Load a rehearsal script to activate inline cue controls.");
+                ui.weak("Load a rehearsal script to activate rehearsal controls.");
             }
 
             ui.separator();
