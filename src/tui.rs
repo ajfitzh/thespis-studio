@@ -341,6 +341,7 @@ pub fn run(
                 KeyCode::Char('e') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     export_visualizer_snapshot(
                         script_document.as_ref(),
+                        transport.as_ref(),
                         active_block_id.as_deref(),
                         &mut reader.status,
                     );
@@ -537,19 +538,34 @@ fn save_current_edit(script_document: Option<&mut ScriptDocument>, reader: &mut 
 
 fn export_visualizer_snapshot(
     script_document: Option<&ScriptDocument>,
+    transport: Option<&Transport>,
     active_script_block_id: Option<&str>,
     status: &mut String,
 ) {
-    let Some(stage_map) =
-        script_document.and_then(|script_document| script_document.runtime_stage_map.as_ref())
-    else {
+    let Some(script_document) = script_document else {
+        *status = "No rehearsal script is loaded.".to_owned();
+        return;
+    };
+
+    let Some(stage_map) = script_document.runtime_stage_map.as_ref() else {
         *status = "No stage map is attached to the active rehearsal project.".to_owned();
         return;
     };
 
+    let runtime_stage_state = resolve_runtime_stage_state(
+        stage_map,
+        script_document,
+        transport,
+        active_script_block_id,
+    );
+
+    let transport_time_ms = transport.map(|transport| transport.snapshot().audio_timestamp_ms);
+
     match stage::save_visualizer_snapshot(
         stage_map,
         active_script_block_id,
+        transport_time_ms,
+        Some(&runtime_stage_state),
         stage::DEFAULT_VISUALIZER_SNAPSHOT_PATH,
     ) {
         Ok(()) => {

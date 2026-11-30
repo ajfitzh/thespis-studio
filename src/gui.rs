@@ -334,9 +334,18 @@ impl StudioApp {
             return;
         };
 
+        let runtime_stage_state = self.runtime_stage_state(&stage_map, active_script_block_id);
+
+        let transport_time_ms = self
+            .transport
+            .as_ref()
+            .map(|transport| transport.snapshot().audio_timestamp_ms);
+
         match stage::save_visualizer_snapshot(
             &stage_map,
             active_script_block_id,
+            transport_time_ms,
+            Some(&runtime_stage_state),
             stage::DEFAULT_VISUALIZER_SNAPSHOT_PATH,
         ) {
             Ok(()) => {

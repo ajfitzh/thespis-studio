@@ -1,5 +1,6 @@
 //! Portable 2D overhead stage-map and cue-linked blocking data.
 
+use crate::show_runtime::RuntimeStageState;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, fs, path::Path};
@@ -76,9 +77,16 @@ pub const DEFAULT_VISUALIZER_SNAPSHOT_PATH: &str = ".thespis/visualizer-state.js
 pub struct VisualizerSnapshot {
     pub schema_version: u32,
     pub active_script_block_id: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport_time_ms: Option<u64>,
+
     pub stage_map: StageMap,
     pub active_blocking_cue: Option<BlockingCue>,
     pub active_lighting_cue: Option<LightingCue>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_stage_state: Option<RuntimeStageState>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -315,10 +323,13 @@ pub fn format_active_lighting_cue(
 pub fn visualizer_snapshot(
     stage_map: &StageMap,
     active_script_block_id: Option<&str>,
+    transport_time_ms: Option<u64>,
+    runtime_stage_state: Option<&RuntimeStageState>,
 ) -> VisualizerSnapshot {
     VisualizerSnapshot {
         schema_version: VISUALIZER_SNAPSHOT_SCHEMA_VERSION,
         active_script_block_id: active_script_block_id.map(str::to_owned),
+        transport_time_ms,
         stage_map: stage_map.clone(),
         active_blocking_cue: active_script_block_id
             .and_then(|script_block_id| blocking_cue_for_script_block(stage_map, script_block_id))
@@ -326,12 +337,15 @@ pub fn visualizer_snapshot(
         active_lighting_cue: active_script_block_id
             .and_then(|script_block_id| lighting_cue_for_script_block(stage_map, script_block_id))
             .cloned(),
+        runtime_stage_state: runtime_stage_state.cloned(),
     }
 }
 
 pub fn save_visualizer_snapshot(
     stage_map: &StageMap,
     active_script_block_id: Option<&str>,
+    transport_time_ms: Option<u64>,
+    runtime_stage_state: Option<&RuntimeStageState>,
     destination: impl AsRef<Path>,
 ) -> Result<()> {
     validate(stage_map)?;
@@ -352,7 +366,12 @@ pub fn save_visualizer_snapshot(
         .context("visualizer snapshot destination has no usable file name")?;
 
     let temporary_path = parent.join(format!(".{file_name}.thespis-tmp"));
-    let snapshot = visualizer_snapshot(stage_map, active_script_block_id);
+    let snapshot = visualizer_snapshot(
+        stage_map,
+        active_script_block_id,
+        transport_time_ms,
+        runtime_stage_state,
+    );
     let serialized = serde_json::to_string_pretty(&snapshot)
         .context("could not serialize visualizer snapshot")?;
 
@@ -451,6 +470,7 @@ fn map_y(stage_map: &StageMap, y: f32, rows: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::show_runtime::{RuntimeActor, RuntimeLighting, RuntimeStageState};
 
     fn valid_stage_map() -> StageMap {
         StageMap {
@@ -565,9 +585,18 @@ mod tests {
     fn builds_visualizer_snapshot_for_active_script_block() {
         let stage_map = valid_stage_map();
 
-        let snapshot = visualizer_snapshot(&stage_map, Some("line-elena-timeline"));
+        let runtime_stage_state = RuntimeStageState::default();
+
+        let snapshot = visualizer_snapshot(
+            &stage_map,
+            Some("line-elena-timeline"),
+            Some(1_500),
+            Some(&runtime_stage_state),
+        );
 
         assert_eq!(snapshot.schema_version, VISUALIZER_SNAPSHOT_SCHEMA_VERSION);
+        assert_eq!(snapshot.transport_time_ms, Some(1_500));
+        assert!(snapshot.runtime_stage_state.is_some());
         assert_eq!(
             snapshot.active_script_block_id.as_deref(),
             Some("line-elena-timeline")
@@ -592,6 +621,91 @@ mod tests {
     }
 
     #[test]
+    fn saves_runtime_visualizer_snapshot_with_carried_state() {
+        let stage_map = valid_stage_map();
+
+        let runtime_stage_state = RuntimeStageState {
+            lighting: Some(RuntimeLighting {
+                source_script_block_id: "cue-downbeat".to_owned(),
+                label: "Carried Blue".to_owned(),
+                color: RgbColor {
+                    red: 70,
+                    green: 125,
+                    blue: 220,
+                },
+                intensity: 0.42,
+                blackout: false,
+                fade_progress: 1.0,
+            }),
+            actors: vec![RuntimeActor {
+                source_script_block_id: "cue-downbeat".to_owned(),
+                actor: "ELENA".to_owned(),
+                x: 8.0,
+                y: 17.0,
+                color: RgbColor {
+                    red: 80,
+                    green: 170,
+                    blue: 255,
+                },
+                facing_deg: 45.0,
+            }],
+            stage_cleared: false,
+        };
+
+        let destination = std::env::temp_dir().join(format!(
+            "thespis-runtime-visualizer-snapshot-{}-{}.json",
+            std::process::id(),
+            std::thread::current().name().unwrap_or("test")
+        ));
+
+        save_visualizer_snapshot(
+            &stage_map,
+            Some("line-elena-timeline"),
+            Some(2_250),
+            Some(&runtime_stage_state),
+            &destination,
+        )
+        .expect("runtime visualizer snapshot should save");
+
+        let serialized =
+            std::fs::read_to_string(&destination).expect("saved snapshot should be readable");
+
+        let snapshot: VisualizerSnapshot =
+            serde_json::from_str(&serialized).expect("saved snapshot should be valid JSON");
+
+        assert_eq!(
+            snapshot.active_script_block_id.as_deref(),
+            Some("line-elena-timeline")
+        );
+        assert_eq!(snapshot.transport_time_ms, Some(2_250));
+
+        let runtime = snapshot
+            .runtime_stage_state
+            .expect("runtime stage state should be exported");
+
+        let lighting = runtime
+            .lighting
+            .expect("carried runtime lighting should be exported");
+
+        assert_eq!(lighting.source_script_block_id, "cue-downbeat");
+        assert_eq!(lighting.label, "Carried Blue");
+        assert_eq!(lighting.color.red, 70);
+        assert!((lighting.intensity - 0.42).abs() < f32::EPSILON);
+
+        assert_eq!(runtime.actors.len(), 1);
+
+        let actor = &runtime.actors[0];
+        assert_eq!(actor.source_script_block_id, "cue-downbeat");
+        assert_eq!(actor.actor, "ELENA");
+        assert_eq!(actor.x, 8.0);
+        assert_eq!(actor.y, 17.0);
+        assert_eq!(actor.color.blue, 255);
+        assert_eq!(actor.facing_deg, 45.0);
+
+        let _ = std::fs::remove_file(destination);
+    }
+
+    #[test]
     fn saves_visualizer_snapshot_as_json() {
         let stage_map = valid_stage_map();
         let destination = std::env::temp_dir().join(format!(
@@ -600,8 +714,14 @@ mod tests {
             std::thread::current().name().unwrap_or("test")
         ));
 
-        save_visualizer_snapshot(&stage_map, Some("line-elena-timeline"), &destination)
-            .expect("snapshot should save");
+        save_visualizer_snapshot(
+            &stage_map,
+            Some("line-elena-timeline"),
+            None,
+            None,
+            &destination,
+        )
+        .expect("snapshot should save");
 
         let serialized =
             std::fs::read_to_string(&destination).expect("saved snapshot should be readable");
