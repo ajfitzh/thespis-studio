@@ -176,6 +176,87 @@ fn validate_rectangle_within_bounds(stage_map: &StageMap, set_piece: &SetPiece) 
     Ok(())
 }
 
+pub fn blocking_cue_for_script_block<'a>(
+    stage_map: &'a StageMap,
+    script_block_id: &str,
+) -> Option<&'a BlockingCue> {
+    stage_map
+        .blocking_cues
+        .iter()
+        .find(|cue| cue.script_block_id == script_block_id)
+}
+
+pub fn render_ascii_grid(stage_map: &StageMap, active_script_block_id: Option<&str>) -> String {
+    const COLUMNS: usize = 32;
+    const ROWS: usize = 12;
+
+    let mut grid = vec![vec!['.'; COLUMNS]; ROWS];
+
+    for set_piece in &stage_map.set_pieces {
+        let left = map_x(stage_map, set_piece.x, COLUMNS);
+        let top = map_y(stage_map, set_piece.y, ROWS);
+        let right = map_x(stage_map, set_piece.x + set_piece.width, COLUMNS);
+        let bottom = map_y(stage_map, set_piece.y + set_piece.height, ROWS);
+
+        let first_row = top.min(ROWS - 1);
+        let final_row = bottom.min(ROWS - 1);
+        let first_column = left.min(COLUMNS - 1);
+        let final_column = right.min(COLUMNS - 1);
+
+        for row in grid.iter_mut().take(final_row + 1).skip(first_row) {
+            for cell in row.iter_mut().take(final_column + 1).skip(first_column) {
+                *cell = '#';
+            }
+        }
+    }
+
+    if let Some(active_script_block_id) = active_script_block_id {
+        if let Some(blocking_cue) = blocking_cue_for_script_block(stage_map, active_script_block_id)
+        {
+            for actor_position in &blocking_cue.actor_positions {
+                let column = map_x(stage_map, actor_position.x, COLUMNS);
+                let row = map_y(stage_map, actor_position.y, ROWS);
+
+                let marker = actor_position
+                    .actor
+                    .chars()
+                    .next()
+                    .unwrap_or('?')
+                    .to_ascii_uppercase();
+
+                grid[row.min(ROWS - 1)][column.min(COLUMNS - 1)] = marker;
+            }
+        }
+    }
+
+    let mut output = String::new();
+    output.push('+');
+    output.push_str(&"-".repeat(COLUMNS));
+    output.push_str("+\n");
+
+    for row in grid {
+        output.push('|');
+        output.extend(row);
+        output.push_str("|\n");
+    }
+
+    output.push('+');
+    output.push_str(&"-".repeat(COLUMNS));
+    output.push('+');
+
+    output
+}
+
+fn map_x(stage_map: &StageMap, x: f32, columns: usize) -> usize {
+    let ratio = (x / stage_map.bounds.width).clamp(0.0, 1.0);
+    (ratio * (columns.saturating_sub(1)) as f32).round() as usize
+}
+
+fn map_y(stage_map: &StageMap, y: f32, rows: usize) -> usize {
+    let ratio = (y / stage_map.bounds.height).clamp(0.0, 1.0);
+    (ratio * (rows.saturating_sub(1)) as f32).round() as usize
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

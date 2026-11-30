@@ -7,6 +7,7 @@ use crate::{
     project::ReaderPreferences,
     script::{self, BlockVisibility, PlaybackLink, RehearsalVisibility, ScriptDocument},
     session,
+    stage::{self},
     timeline::{self, ScoreTimeline},
     transport::{PlaybackState, Transport, TransportCommand},
 };
@@ -764,6 +765,7 @@ fn render(
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(8),
+            Constraint::Length(16),
             Constraint::Min(8),
             Constraint::Length(7),
         ])
@@ -825,6 +827,39 @@ fn render(
 
     frame.render_widget(header, areas[0]);
 
+    let active_stage_block_id = match (script_document, transport) {
+        (Some(script_document), Some(transport)) => transport
+            .active_script_block(script_document)
+            .map(|block| block.id.as_str()),
+        _ => None,
+    };
+
+    let stage_text = match script_document
+        .and_then(|script_document| script_document.runtime_stage_map.as_ref())
+    {
+        Some(stage_map) => {
+            let cue_label = active_stage_block_id.unwrap_or("no active script block");
+            format!(
+                "{}
+Active cue: {cue_label}
+{}",
+                stage::format_summary(stage_map),
+                stage::render_ascii_grid(stage_map, active_stage_block_id)
+            )
+        }
+        None => "No stage map is attached to the active rehearsal project.".to_owned(),
+    };
+
+    let stage_panel = Paragraph::new(stage_text)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(" 2D Stage Map / Active Blocking "),
+        )
+        .wrap(Wrap { trim: true });
+
+    frame.render_widget(stage_panel, areas[1]);
+
     let reader_text = match (script_document, transport) {
         (Some(script_document), transport) => {
             let active_id = transport
@@ -882,7 +917,7 @@ fn render(
         )
         .wrap(Wrap { trim: true });
 
-    frame.render_widget(reader_panel, areas[1]);
+    frame.render_widget(reader_panel, areas[2]);
 
     let controls_text = if reader.editing {
         format!(
@@ -918,5 +953,5 @@ fn render(
         )
         .wrap(Wrap { trim: true });
 
-    frame.render_widget(footer, areas[2]);
+    frame.render_widget(footer, areas[3]);
 }

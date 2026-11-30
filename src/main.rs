@@ -222,6 +222,7 @@ fn main() -> Result<()> {
         }
 
         script_document.runtime_project_path = project.source_path.clone();
+        script_document.runtime_stage_map = project.stage_map.clone();
     }
 
     if let (Some(session_state), Some(script_document)) =

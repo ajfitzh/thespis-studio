@@ -1,3 +1,4 @@
+use crate::stage::StageMap;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -29,6 +30,9 @@ pub struct ScriptDocument {
 
     #[serde(skip)]
     pub runtime_selected_block_id: Option<String>,
+
+    #[serde(skip)]
+    pub runtime_stage_map: Option<StageMap>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
