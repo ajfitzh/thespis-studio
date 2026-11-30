@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "title": "Timeline Demonstration Rehearsal",
+  "musicxml_path": "fixtures/timeline.musicxml",
+  "script_path": "fixtures/timeline-rehearsal-script.json",
+  "soundfont_path": "assets/soundfonts/GeneralUser-GS.sf2",
+  "backing_audio_path": "assets/audio/demo-backing.wav",
+  "reader": {
+    "follow_playback": true,
+    "selected_character": "ELENA",
+    "rehearsal_visibility": "dim_character",
+    "cue_readout_mode": "pre_recorded_cue_audio"
+  }
+}

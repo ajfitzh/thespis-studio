@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "title": "Invalid Project",
+  "musicxml_path": "../outside-project.musicxml",
+  "script_path": "fixtures/timeline-rehearsal-script.json",
+  "reader": {
+    "follow_playback": true,
+    "rehearsal_visibility": "show_all",
+    "cue_readout_mode": "disabled"
+  }
+}

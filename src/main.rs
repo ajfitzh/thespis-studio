@@ -1,6 +1,7 @@
 mod core;
 mod cue_readout;
 mod musicxml;
+mod project;
 mod script;
 mod timeline;
 mod transport;
@@ -40,6 +41,7 @@ enum LaunchMode {
 #[derive(Debug)]
 struct CliOptions {
     mode: LaunchMode,
+    project_path: Option<PathBuf>,
     open_path: Option<PathBuf>,
     script_path: Option<PathBuf>,
     soundfont_path: Option<PathBuf>,
@@ -57,6 +59,21 @@ fn main() -> Result<()> {
 
     if options.mode == LaunchMode::Help {
         print_help();
+        return Ok(());
+    }
+
+    if let Some(project_path) = options.project_path.as_ref() {
+        if options.open_path.is_some()
+            || options.script_path.is_some()
+            || options.soundfont_path.is_some()
+            || options.render_wav_path.is_some()
+            || options.play_wav_path.is_some()
+        {
+            bail!("--project cannot be combined with other file-selection options")
+        }
+
+        let rehearsal_project = project::import_file(project_path)?;
+        println!("{}", project::format_summary(&rehearsal_project));
         return Ok(());
     }
 
@@ -174,6 +191,7 @@ fn import_score(path: &PathBuf) -> Result<ImportedScore> {
 fn parse_cli() -> Result<CliOptions> {
     let mut args = std::env::args().skip(1);
     let mut mode = LaunchMode::Default;
+    let mut project_path = None;
     let mut open_path = None;
     let mut script_path = None;
     let mut soundfont_path = None;
@@ -184,6 +202,15 @@ fn parse_cli() -> Result<CliOptions> {
         match argument.as_str() {
             "--tui" => set_launch_mode(&mut mode, LaunchMode::Tui)?,
             "--gui" => set_launch_mode(&mut mode, LaunchMode::Gui)?,
+            "--project" => {
+                let path = args
+                    .next()
+                    .context("missing project path after --project")?;
+
+                if project_path.replace(PathBuf::from(path)).is_some() {
+                    bail!("--project may be provided only once");
+                }
+            }
             "--open" => {
                 let path = args.next().context("missing file path after --open")?;
 
@@ -223,6 +250,7 @@ fn parse_cli() -> Result<CliOptions> {
             }
             "--help" | "-h" => {
                 if mode != LaunchMode::Default
+                    || project_path.is_some()
                     || open_path.is_some()
                     || script_path.is_some()
                     || soundfont_path.is_some()
@@ -242,6 +270,7 @@ fn parse_cli() -> Result<CliOptions> {
 
     Ok(CliOptions {
         mode,
+        project_path,
         open_path,
         script_path,
         soundfont_path,
@@ -366,6 +395,7 @@ USAGE:
     thespis-studio [OPTION] [--open <PATH>] [--script <PATH>]
 
 OPTIONS:
+    --project <PATH> Open and validate a rehearsal-project .json configuration.
     --open <PATH>    Read a .xml, .musicxml, or compressed .mxl score.
     --script <PATH>     Read a Thespis rehearsal-script .json file.
     --soundfont <PATH>  Select an SF2 SoundFont for offline WAV synthesis.
