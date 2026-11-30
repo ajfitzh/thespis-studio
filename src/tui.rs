@@ -4,6 +4,7 @@ use crate::audio_bridge::AudioBridge;
 use crate::{
     cue_readout::{self, CueReadoutMode},
     musicxml::ScoreDocument,
+    project::ReaderPreferences,
     script::{self, BlockVisibility, PlaybackLink, RehearsalVisibility, ScriptDocument},
     timeline::{self, ScoreTimeline},
     transport::{PlaybackState, Transport, TransportCommand},
@@ -31,7 +32,10 @@ struct ReaderState {
 }
 
 impl ReaderState {
-    fn new(script_document: Option<&ScriptDocument>) -> Self {
+    fn new(
+        script_document: Option<&ScriptDocument>,
+        initial_preferences: Option<&ReaderPreferences>,
+    ) -> Self {
         let status = if script_document.is_some() {
             "Silent transport ready. Space: Play/Pause | Enter: Jump | l: Loop Vamp | f: Follow"
                 .to_owned()
@@ -39,13 +43,15 @@ impl ReaderState {
             "Load both a script and score timeline to enable cue transport.".to_owned()
         };
 
+        let preferences = initial_preferences.cloned().unwrap_or_default();
+
         Self {
             selected_index: 0,
             scroll_offset: 0,
-            follow_playback: true,
-            selected_character: None,
-            rehearsal_visibility: RehearsalVisibility::ShowAll,
-            cue_readout_mode: CueReadoutMode::Disabled,
+            follow_playback: preferences.follow_playback,
+            selected_character: preferences.selected_character,
+            rehearsal_visibility: preferences.rehearsal_visibility,
+            cue_readout_mode: preferences.cue_readout_mode,
             status,
         }
     }
@@ -190,8 +196,10 @@ pub fn run(
     score: Option<&ScoreDocument>,
     timeline: Option<&ScoreTimeline>,
     script_document: Option<&ScriptDocument>,
+    initial_preferences: Option<&ReaderPreferences>,
 ) -> Result<()> {
-    let mut reader = ReaderState::new(script_document);
+    let mut reader = ReaderState::new(script_document, initial_preferences);
+
     let mut transport = timeline.map(Transport::new).transpose()?;
 
     #[cfg(feature = "audio")]

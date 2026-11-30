@@ -4,6 +4,7 @@ use crate::audio_bridge::AudioBridge;
 use crate::{
     cue_readout::{self, CueReadoutMode},
     musicxml::{self, ScoreDocument},
+    project::ReaderPreferences,
     script::{self, BlockVisibility, PlaybackLink, RehearsalVisibility, ScriptDocument},
     timeline::{self, ScoreTimeline},
     transport::{PlaybackState, Transport, TransportCommand},
@@ -20,6 +21,7 @@ pub fn run(
     score: Option<ScoreDocument>,
     timeline: Option<ScoreTimeline>,
     script_document: Option<ScriptDocument>,
+    initial_preferences: Option<ReaderPreferences>,
 ) -> Result<()> {
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -30,7 +32,13 @@ pub fn run(
 
     let app_creator = Box::new(move |_creation_context: &eframe::CreationContext<'_>| {
         Ok::<Box<dyn eframe::App>, Box<dyn std::error::Error + Send + Sync>>(Box::new(
-            StudioApp::new(preflight_summary, score, timeline, script_document),
+            StudioApp::new(
+                preflight_summary,
+                score,
+                timeline,
+                script_document,
+                initial_preferences,
+            ),
         ))
     });
 
@@ -69,6 +77,7 @@ impl StudioApp {
         score: Option<ScoreDocument>,
         timeline: Option<ScoreTimeline>,
         script_document: Option<ScriptDocument>,
+        initial_preferences: Option<ReaderPreferences>,
     ) -> Self {
         let selected_score_file = score.as_ref().and_then(|score| score.source_path.clone());
         let selected_script_file = script_document
@@ -94,6 +103,8 @@ impl StudioApp {
             .and_then(|script_document| script_document.blocks.first())
             .map(|block| block.id.clone());
 
+        let preferences = initial_preferences.unwrap_or_default();
+
         Self {
             preflight_summary,
             selected_score_file,
@@ -107,10 +118,10 @@ impl StudioApp {
             audio_bridge,
 
             selected_block_id,
-            follow_playback: true,
-            selected_character: None,
-            rehearsal_visibility: RehearsalVisibility::ShowAll,
-            cue_readout_mode: CueReadoutMode::Disabled,
+            follow_playback: preferences.follow_playback,
+            selected_character: preferences.selected_character,
+            rehearsal_visibility: preferences.rehearsal_visibility,
+            cue_readout_mode: preferences.cue_readout_mode,
             transport_status: "Silent transport ready. Audio output is not enabled yet.".to_owned(),
             previous_update: Instant::now(),
             score_import_error: None,

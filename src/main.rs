@@ -93,6 +93,10 @@ fn main() -> Result<()> {
         .map(|project| project.script_path.clone())
         .or(options.script_path.clone());
 
+    let reader_preferences = rehearsal_project
+        .as_ref()
+        .map(|project| project.reader.clone());
+
     let preflight_summary = core::starter_project_preflight()?;
 
     #[cfg(feature = "audio")]
@@ -183,7 +187,12 @@ fn main() -> Result<()> {
     }
 
     match options.mode {
-        LaunchMode::Default => run_default(preflight_summary, imported_score, imported_script),
+        LaunchMode::Default => run_default(
+            preflight_summary,
+            imported_score,
+            imported_script,
+            reader_preferences,
+        ),
         LaunchMode::Tui => tui::run(
             &preflight_summary,
             imported_score.as_ref().map(|(score, _)| score),
@@ -191,8 +200,14 @@ fn main() -> Result<()> {
                 .as_ref()
                 .and_then(|(_, timeline)| timeline.as_ref()),
             imported_script.as_ref(),
+            reader_preferences.as_ref(),
         ),
-        LaunchMode::Gui => run_gui(preflight_summary, imported_score, imported_script),
+        LaunchMode::Gui => run_gui(
+            preflight_summary,
+            imported_score,
+            imported_script,
+            reader_preferences,
+        ),
         LaunchMode::Help => unreachable!("help is handled before startup preflight"),
     }
 }
@@ -364,6 +379,7 @@ fn run_default(
     preflight_summary: String,
     imported_score: Option<ImportedScore>,
     script_document: Option<ScriptDocument>,
+    reader_preferences: Option<project::ReaderPreferences>,
 ) -> Result<()> {
     #[cfg(feature = "gui")]
     {
@@ -372,7 +388,13 @@ fn run_default(
             None => (None, None),
         };
 
-        gui::run(preflight_summary, score, timeline, script_document)
+        gui::run(
+            preflight_summary,
+            score,
+            timeline,
+            script_document,
+            reader_preferences,
+        )
     }
 
     #[cfg(not(feature = "gui"))]
@@ -384,6 +406,7 @@ fn run_default(
                 .as_ref()
                 .and_then(|(_, timeline)| timeline.as_ref()),
             script_document.as_ref(),
+            reader_preferences.as_ref(),
         )
     }
 }
@@ -392,6 +415,7 @@ fn run_gui(
     preflight_summary: String,
     imported_score: Option<ImportedScore>,
     script_document: Option<ScriptDocument>,
+    reader_preferences: Option<project::ReaderPreferences>,
 ) -> Result<()> {
     #[cfg(feature = "gui")]
     {
@@ -400,12 +424,23 @@ fn run_gui(
             None => (None, None),
         };
 
-        gui::run(preflight_summary, score, timeline, script_document)
+        gui::run(
+            preflight_summary,
+            score,
+            timeline,
+            script_document,
+            reader_preferences,
+        )
     }
 
     #[cfg(not(feature = "gui"))]
     {
-        let _ = (preflight_summary, imported_score, script_document);
+        let _ = (
+            preflight_summary,
+            imported_score,
+            script_document,
+            reader_preferences,
+        );
         bail!("GUI support was not compiled. Rebuild with `--features gui`.")
     }
 }
