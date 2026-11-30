@@ -156,6 +156,22 @@ impl Transport {
         }
     }
 
+    // Phase 1 runtime continuity will consume this deterministic cue-start lookup.
+    #[allow(dead_code)]
+    pub fn script_block_start_ms(&self, block: &ScriptBlock) -> Option<u64> {
+        block.playback_link.audio_timestamp_ms.or_else(|| {
+            block
+                .playback_link
+                .music_ref
+                .as_ref()
+                .and_then(|music_ref| {
+                    self.timeline
+                        .measure_range_ticks(music_ref.measure_start, music_ref.measure_start)
+                        .map(|(start_tick, _)| self.tick_to_ms(start_tick))
+                })
+        })
+    }
+
     pub fn active_script_block<'a>(
         &self,
         script_document: &'a ScriptDocument,
@@ -183,18 +199,18 @@ impl Transport {
                 .map(|(_, block, _)| block)
         });
 
-        measure_match.or_else(|| {
-            script_document
-                .blocks
-                .iter()
-                .filter(|block| {
-                    block
-                        .playback_link
-                        .audio_timestamp_ms
-                        .is_some_and(|timestamp| timestamp <= snapshot.audio_timestamp_ms)
-                })
-                .max_by_key(|block| block.playback_link.audio_timestamp_ms)
-        })
+        let timestamp_match = script_document
+            .blocks
+            .iter()
+            .filter(|block| {
+                block
+                    .playback_link
+                    .audio_timestamp_ms
+                    .is_some_and(|timestamp| timestamp <= snapshot.audio_timestamp_ms)
+            })
+            .max_by_key(|block| block.playback_link.audio_timestamp_ms);
+
+        timestamp_match.or(measure_match)
     }
 
     fn seek_measure(&mut self, measure: u32) -> Result<()> {
@@ -239,7 +255,7 @@ impl Transport {
     fn seek_audio_ms(&mut self, timestamp_ms: u64) {
         let unclamped_tick = self.tick_at_ms(timestamp_ms);
         self.current_tick = unclamped_tick.min(self.timeline.total_ticks);
-        self.audio_timestamp_ms = self.tick_to_ms(self.current_tick);
+        self.audio_timestamp_ms = timestamp_ms.min(self.tick_to_ms(self.timeline.total_ticks));
     }
 
     fn advance_by_ms(&mut self, delta_ms: u64) {
@@ -256,12 +272,14 @@ impl Transport {
                 target_tick =
                     loop_range.start_tick + (target_tick - loop_range.start_tick) % loop_span;
             }
+
+            self.audio_timestamp_ms = self.tick_to_ms(target_tick);
         } else {
             target_tick = target_tick.min(self.timeline.total_ticks);
+            self.audio_timestamp_ms = target_ms.min(self.tick_to_ms(self.timeline.total_ticks));
         }
 
         self.current_tick = target_tick;
-        self.audio_timestamp_ms = self.tick_to_ms(target_tick);
     }
 
     fn tick_at_ms(&self, timestamp_ms: u64) -> u64 {
@@ -428,7 +446,27 @@ mod tests {
     }
 
     #[test]
-    fn active_script_block_prefers_narrowest_matching_measure_range() {
+    fn timestamp_first_resolution_selects_uncued_dialogue() {
+        let timeline = timeline_fixture();
+        let script_document = script::import_file("fixtures/timeline-rehearsal-script.json")
+            .expect("script fixture should import");
+
+        let mut transport = Transport::new(&timeline).expect("transport should initialize");
+
+        transport
+            .apply(TransportCommand::SeekAudioMs(1_500))
+            .expect("seek should succeed");
+
+        let active_block = transport
+            .active_script_block(&script_document)
+            .expect("timestamp-linked dialogue should resolve");
+
+        assert_eq!(active_block.id, "line-elena-timeline");
+        assert_eq!(transport.script_block_start_ms(active_block), Some(1_500));
+    }
+
+    #[test]
+    fn timestamp_first_resolution_carries_earlier_timestamp_until_next_timestamp() {
         let timeline = timeline_fixture();
         let script_document = script::import_file("fixtures/timeline-rehearsal-script.json")
             .expect("script fixture should import");
@@ -449,6 +487,6 @@ mod tests {
             .active_script_block(&script_document)
             .expect("measure-two block should be active");
 
-        assert_eq!(measure_two_active.id, "underscore-timeline");
+        assert_eq!(measure_two_active.id, "cue-downbeat");
     }
 }
