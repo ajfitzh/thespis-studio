@@ -532,6 +532,83 @@ fn validate_asset_path(path: &Path, description: &str) -> Result<()> {
     Ok(())
 }
 
+pub fn update_block_text(
+    script_document: &mut ScriptDocument,
+    block_id: &str,
+    replacement_text: String,
+) -> Result<()> {
+    let replacement_text = replacement_text.trim().to_owned();
+
+    if replacement_text.is_empty() {
+        bail!("replacement text for script block {block_id} must not be empty")
+    }
+
+    let block = script_document
+        .blocks
+        .iter_mut()
+        .find(|block| block.id == block_id)
+        .with_context(|| format!("script block {block_id} was not found"))?;
+
+    let original_text = std::mem::replace(&mut block.text, replacement_text);
+
+    if let Err(error) = validate_script(script_document) {
+        let block = script_document
+            .blocks
+            .iter_mut()
+            .find(|block| block.id == block_id)
+            .expect("edited block must remain present");
+
+        block.text = original_text;
+        return Err(error);
+    }
+
+    Ok(())
+}
+
+pub fn save_file(script_document: &ScriptDocument, destination: impl AsRef<Path>) -> Result<()> {
+    validate_script(script_document)?;
+
+    let destination = destination.as_ref();
+
+    if destination
+        .extension()
+        .and_then(|extension| extension.to_str())
+        != Some("json")
+    {
+        bail!(
+            "script save destination must use .json extension: {}",
+            destination.display()
+        )
+    }
+
+    let parent = destination.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = destination
+        .file_name()
+        .and_then(|file_name| file_name.to_str())
+        .context("script save destination has no usable file name")?;
+
+    let temporary_path = parent.join(format!(".{file_name}.thespis-tmp"));
+
+    let serialized = serde_json::to_string_pretty(script_document)
+        .context("could not serialize rehearsal script")?;
+
+    fs::write(&temporary_path, format!("{serialized}\n")).with_context(|| {
+        format!(
+            "could not write temporary script {}",
+            temporary_path.display()
+        )
+    })?;
+
+    fs::rename(&temporary_path, destination).with_context(|| {
+        format!(
+            "could not replace rehearsal script {} with temporary output",
+            destination.display()
+        )
+    })?;
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -740,5 +817,60 @@ mod tests {
             .expect_err("parent-directory asset path should fail validation");
 
         assert!(error.to_string().contains("parent-directory traversal"));
+    }
+    #[test]
+    fn updates_and_saves_script_text() {
+        let mut script_document = import_file("fixtures/timeline-rehearsal-script.json")
+            .expect("fixture script should import");
+
+        update_block_text(
+            &mut script_document,
+            "line-elena-timeline",
+            "Updated rehearsal dialogue.".to_owned(),
+        )
+        .expect("text update should validate");
+
+        let edited_block = script_document
+            .blocks
+            .iter()
+            .find(|block| block.id == "line-elena-timeline")
+            .expect("fixture block should remain present");
+
+        assert_eq!(edited_block.text, "Updated rehearsal dialogue.");
+
+        let output = std::env::temp_dir().join(format!(
+            "thespis-script-edit-{}-{}.json",
+            std::process::id(),
+            std::thread::current().name().unwrap_or("test")
+        ));
+
+        save_file(&script_document, &output).expect("script should save");
+
+        let reloaded = import_file(&output).expect("saved script should reload");
+
+        assert_eq!(
+            reloaded
+                .blocks
+                .iter()
+                .find(|block| block.id == "line-elena-timeline")
+                .expect("edited block should reload")
+                .text,
+            "Updated rehearsal dialogue."
+        );
+
+        let _ = std::fs::remove_file(output);
+    }
+
+    #[test]
+    fn rejects_empty_script_replacement_text() {
+        let mut script_document = import_file("fixtures/timeline-rehearsal-script.json")
+            .expect("fixture script should import");
+
+        assert!(update_block_text(
+            &mut script_document,
+            "line-elena-timeline",
+            "   ".to_owned(),
+        )
+        .is_err());
     }
 }

@@ -47,6 +47,8 @@ struct CliOptions {
     soundfont_path: Option<PathBuf>,
     render_wav_path: Option<PathBuf>,
     play_wav_path: Option<PathBuf>,
+    edit_block_text: Option<(String, String)>,
+    save_script: bool,
 }
 
 fn main() -> Result<()> {
@@ -133,6 +135,35 @@ fn main() -> Result<()> {
         if let Some(soundfont_path) = &project.soundfont_path {
             script_document.runtime_soundfont_path = Some(soundfont_path.clone());
         }
+    }
+
+    if let Some((block_id, replacement_text)) = options.edit_block_text.as_ref() {
+        let script_document = imported_script
+            .as_mut()
+            .context("--set-block-text requires --script or --project")?;
+
+        script::update_block_text(script_document, block_id, replacement_text.clone())?;
+
+        if !options.save_script {
+            bail!("--set-block-text requires --save-script to persist the edit")
+        }
+
+        let destination = script_document
+            .source_path
+            .clone()
+            .context("loaded script has no source path for --save-script")?;
+
+        script::save_file(script_document, &destination)?;
+
+        println!(
+            "Saved updated script block {block_id} to {}.",
+            destination.display()
+        );
+        return Ok(());
+    }
+
+    if options.save_script {
+        bail!("--save-script requires --set-block-text <BLOCK_ID> <TEXT>")
     }
 
     #[cfg(feature = "audio")]
@@ -240,6 +271,8 @@ fn parse_cli() -> Result<CliOptions> {
     let mut soundfont_path = None;
     let mut render_wav_path = None;
     let mut play_wav_path = None;
+    let mut edit_block_text = None;
+    let mut save_script = false;
 
     while let Some(argument) = args.next() {
         match argument.as_str() {
@@ -291,6 +324,29 @@ fn parse_cli() -> Result<CliOptions> {
                     bail!("--play-wav may be provided only once");
                 }
             }
+            "--set-block-text" => {
+                let block_id = args
+                    .next()
+                    .context("missing script block ID after --set-block-text")?;
+
+                let replacement_text = args
+                    .next()
+                    .context("missing replacement text after --set-block-text <BLOCK_ID>")?;
+
+                if edit_block_text
+                    .replace((block_id, replacement_text))
+                    .is_some()
+                {
+                    bail!("--set-block-text may be provided only once");
+                }
+            }
+            "--save-script" => {
+                if save_script {
+                    bail!("--save-script may be provided only once");
+                }
+
+                save_script = true;
+            }
             "--help" | "-h" => {
                 if mode != LaunchMode::Default
                     || project_path.is_some()
@@ -299,6 +355,8 @@ fn parse_cli() -> Result<CliOptions> {
                     || soundfont_path.is_some()
                     || render_wav_path.is_some()
                     || play_wav_path.is_some()
+                    || edit_block_text.is_some()
+                    || save_script
                 {
                     bail!("--help cannot be combined with other options");
                 }
@@ -319,6 +377,8 @@ fn parse_cli() -> Result<CliOptions> {
         soundfont_path,
         render_wav_path,
         play_wav_path,
+        edit_block_text,
+        save_script,
     })
 }
 
@@ -464,6 +524,9 @@ OPTIONS:
     --soundfont <PATH>  Select an SF2 SoundFont for offline WAV synthesis.
     --render-wav <PATH> Render an imported score-partwise timeline to stereo PCM WAV.
     --play-wav <PATH>   Play a rendered WAV through the default local audio device.
+    --set-block-text <ID> <TEXT>
+                       Replace one script block's text; requires --script or --project.
+    --save-script       Persist --set-block-text through an atomic JSON save.
     --tui               Launch the terminal interface; optionally use with --open and --script.
     --gui            Launch the graphical interface; optionally use with --open and --script.
     -h, --help       Show this help text.
