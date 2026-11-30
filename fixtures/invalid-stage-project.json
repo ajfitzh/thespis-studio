@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "title": "Invalid Stage Project",
+  "musicxml_path": "fixtures/timeline.musicxml",
+  "script_path": "fixtures/timeline-rehearsal-script.json",
+  "reader": {
+    "follow_playback": true,
+    "rehearsal_visibility": "show_all",
+    "cue_readout_mode": "disabled"
+  },
+  "stage_map": {
+    "bounds": {
+      "width": 20.0,
+      "height": 10.0
+    },
+    "set_pieces": [],
+    "blocking_cues": [
+      {
+        "script_block_id": "cue-downbeat",
+        "actor_positions": [
+          {
+            "actor": "ELENA",
+            "x": 99.0,
+            "y": 4.0
+          }
+        ]
+      }
+    ]
+  }
+}

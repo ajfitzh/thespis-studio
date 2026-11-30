@@ -10,5 +10,66 @@
     "selected_character": "ELENA",
     "rehearsal_visibility": "dim_character",
     "cue_readout_mode": "pre_recorded_cue_audio"
+  },
+  "stage_map": {
+    "bounds": {
+      "width": 40.0,
+      "height": 30.0
+    },
+    "set_pieces": [
+      {
+        "id": "table-1",
+        "name": "Dining Table",
+        "x": 14.0,
+        "y": 11.0,
+        "width": 8.0,
+        "height": 4.0
+      },
+      {
+        "id": "door-upstage-right",
+        "name": "Upstage Right Door",
+        "x": 35.0,
+        "y": 2.0,
+        "width": 3.0,
+        "height": 1.0
+      }
+    ],
+    "blocking_cues": [
+      {
+        "script_block_id": "cue-downbeat",
+        "actor_positions": [
+          {
+            "actor": "ELENA",
+            "x": 8.0,
+            "y": 17.0
+          }
+        ]
+      },
+      {
+        "script_block_id": "line-elena-timeline",
+        "actor_positions": [
+          {
+            "actor": "ELENA",
+            "x": 10.0,
+            "y": 15.0
+          }
+        ]
+      },
+      {
+        "script_block_id": "vamp-timeline",
+        "actor_positions": [
+          {
+            "actor": "ELENA",
+            "x": 18.0,
+            "y": 12.0
+          },
+          {
+            "actor": "MARCUS",
+            "x": 27.0,
+            "y": 9.0
+          }
+        ]
+      }
+    ]
   }
 }

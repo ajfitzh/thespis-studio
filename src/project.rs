@@ -3,7 +3,11 @@
 //! Project files contain local path references and reader preferences. They do
 //! not embed audio binaries, SoundFonts, scripts, or scores.
 
-use crate::{cue_readout::CueReadoutMode, script::RehearsalVisibility};
+use crate::{
+    cue_readout::CueReadoutMode,
+    script::RehearsalVisibility,
+    stage::{self, StageMap},
+};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -28,6 +32,9 @@ pub struct RehearsalProject {
 
     #[serde(default)]
     pub reader: ReaderPreferences,
+
+    #[serde(default)]
+    pub stage_map: Option<StageMap>,
 
     #[serde(skip)]
     pub source_path: Option<PathBuf>,
@@ -105,6 +112,10 @@ pub fn validate(project: &RehearsalProject) -> Result<()> {
         validate_local_path(backing_audio_path, "backing_audio_path")?;
     }
 
+    if let Some(stage_map) = &project.stage_map {
+        stage::validate(stage_map)?;
+    }
+
     if let Some(character) = &project.reader.selected_character {
         if character.trim().is_empty() {
             bail!("reader selected_character must not be empty when configured")
@@ -115,8 +126,14 @@ pub fn validate(project: &RehearsalProject) -> Result<()> {
 }
 
 pub fn format_summary(project: &RehearsalProject) -> String {
+    let stage_summary = project
+        .stage_map
+        .as_ref()
+        .map(stage::format_summary)
+        .unwrap_or_else(|| "none configured".to_owned());
+
     format!(
-        "Project: {}\nSchema: {}\nMusicXML: {}\nScript: {}\nSoundFont: {}\nBacking audio: {}\nFollow Playback: {}\nSelected character: {}\nRehearsal mode: {}\nCue readout: {}",
+        "Project: {}\nSchema: {}\nMusicXML: {}\nScript: {}\nSoundFont: {}\nBacking audio: {}\nStage map: {}\nFollow Playback: {}\nSelected character: {}\nRehearsal mode: {}\nCue readout: {}",
         project.title,
         project.schema_version,
         project.musicxml_path.display(),
@@ -131,6 +148,7 @@ pub fn format_summary(project: &RehearsalProject) -> String {
             .as_ref()
             .map(|path| path.display().to_string())
             .unwrap_or_else(|| "none configured".to_owned()),
+        stage_summary,
         if project.reader.follow_playback { "ON" } else { "OFF" },
         project
             .reader
@@ -176,6 +194,14 @@ mod tests {
         assert!(project.reader.follow_playback);
         assert_eq!(project.reader.selected_character.as_deref(), Some("ELENA"));
         assert!(format_summary(&project).contains("Cue readout: Pre-recorded Cue Audio"));
+    }
+
+    #[test]
+    fn rejects_invalid_stage_map_coordinates() {
+        let error = import_file("fixtures/invalid-stage-project.json")
+            .expect_err("invalid stage project should fail");
+
+        assert!(error.to_string().contains("outside stage bounds"));
     }
 
     #[test]

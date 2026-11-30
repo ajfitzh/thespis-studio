@@ -4,6 +4,7 @@ mod musicxml;
 mod project;
 mod script;
 mod session;
+mod stage;
 mod timeline;
 mod transport;
 mod tui;
